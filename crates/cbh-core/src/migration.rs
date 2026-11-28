@@ -33,6 +33,9 @@ pub const META_PATH: &str = "legacy_json_path";
 pub const META_AT: &str = "legacy_json_imported_at";
 pub const META_COUNT: &str = "legacy_json_entries";
 
+/// Verdicts that mean "the file was imported" (fully or partially).
+pub const MIGRATED_VERDICTS: &[&str] = &["ok", "partial"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LegacyVerdict {
     /// Everything was understood; every record was valid.
@@ -293,7 +296,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// True when a legacy file was actually imported (fully or partially).
 pub fn is_migrated(store: &Store) -> Result<bool> {
-    Ok(matches!(store.meta(META_VERDICT)?.as_deref(), Some("ok") | Some("partial")))
+    Ok(matches!(
+        store.meta(META_VERDICT)?.as_deref(),
+        Some(verdict) if MIGRATED_VERDICTS.contains(&verdict)
+    ))
 }
 
 #[cfg(test)]

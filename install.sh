@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Installs Clipboard History for the current user: the Rust service (systemd user unit + D-Bus
-# activation) and the GNOME Shell extension. No system files are touched.
+# activation) and the GNOME Shell extension. No system files are touched, and re-running it is safe:
+# every step overwrites only what this project installed, and it never deletes user data.
 #
-# Usage: ./install.sh [--extension-only]
+# Usage: ./install.sh [--extension-only] [--help]
 set -euo pipefail
 
 UUID="clipboard-history-manager@local"
@@ -14,9 +15,18 @@ DBUS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$UUID"
 EXTENSION_ONLY=0
 
-if [ "${1:-}" = "--extension-only" ]; then
-  EXTENSION_ONLY=1
-fi
+case "${1:-}" in
+  --extension-only) EXTENSION_ONLY=1 ;;
+  --help|-h)
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  "") ;;
+  *)
+    echo "Unknown argument: $1 (try --help)" >&2
+    exit 2
+    ;;
+esac
 
 command -v glib-compile-schemas >/dev/null || { echo "Missing glib-compile-schemas (sudo apt install libglib2.0-bin)"; exit 1; }
 
@@ -34,8 +44,9 @@ MSG
 
   echo "Building cbh-daemon (release)…"
   cargo build --release --manifest-path "$SRC/Cargo.toml" -p cbh-daemon
-  install -Dm755 "$SRC/target/release/cbh-daemon" "$BIN_DIR/cbh-daemon"
+  [ -x "$SRC/target/release/cbh-daemon" ] || { echo "Build finished but the binary is missing"; exit 1; }
 
+  install -Dm755 "$SRC/target/release/cbh-daemon" "$BIN_DIR/cbh-daemon"
   mkdir -p "$UNIT_DIR" "$DBUS_DIR"
   sed "s|@BIN@|$BIN_DIR/cbh-daemon|g" "$SRC/data/clipboard-history.service" \
     > "$UNIT_DIR/clipboard-history.service"
@@ -49,6 +60,12 @@ MSG
   fi
 fi
 
+# Replace only the directories this installer owns, so files removed from lib/ do not linger.
+if [ -n "$DEST" ] && [ -d "$DEST" ]; then
+  for owned in lib schemas; do
+    if [ -d "$DEST/$owned" ]; then rm -rf "${DEST:?}/$owned"; fi
+  done
+fi
 mkdir -p "$DEST"
 cp -r "$SRC/metadata.json" "$SRC/extension.js" "$SRC/prefs.js" "$SRC/stylesheet.css" \
       "$SRC/lib" "$SRC/schemas" "$DEST/"
@@ -58,7 +75,7 @@ if [ "$EXTENSION_ONLY" -eq 0 ] && [ -x "$BIN_DIR/cbh-daemon" ]; then
   # Migration reads history.json and never writes to it, so running this repeatedly is safe.
   echo
   "$BIN_DIR/cbh-daemon" --migrate || true
-  echo "Service status:"
+  echo "Read-only status:"
   "$BIN_DIR/cbh-daemon" --status || true
 fi
 

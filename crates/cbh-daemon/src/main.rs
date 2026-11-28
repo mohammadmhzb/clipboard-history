@@ -90,6 +90,14 @@ fn run() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
+    // `--status` runs *before* the store is opened: it uses a read-only, immutable snapshot and can
+    // therefore never create, initialize, migrate or quarantine the database. It also does not take
+    // the single-instance lock, so it works while the service is running.
+    if options.status {
+        println!("{}", service::read_only_status(&options.db, VERSION));
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+
     let (store, report) = Store::open(&options.db)?;
     if let Some(backup) = &report.quarantined {
         eprintln!(
@@ -100,12 +108,6 @@ fn run() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     }
     if let Some(note) = &report.note {
         eprintln!("cbh-daemon: storage note: {note}");
-    }
-
-    if options.status {
-        let json = service::build_status(&store, VERSION, cbh_core::ids::now_ms(), 0)?;
-        println!("{json}");
-        return Ok(std::process::ExitCode::SUCCESS);
     }
 
     let mut store = store;
@@ -140,13 +142,14 @@ fn run() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
 
     let started_at_ms = cbh_core::ids::now_ms();
     let store = Arc::new(Mutex::new(store));
-    let service = Service::new(Arc::clone(&store), VERSION, started_at_ms);
     let shutdown = install_signal_flags();
 
     let connection = futures_lite::future::block_on(async {
         let connection = zbus::Connection::session()
             .await
             .map_err(|err| std::io::Error::other(format!("cannot connect to the session bus: {err}")))?;
+        let service =
+            Service::new(Arc::clone(&store), VERSION, started_at_ms, connection.clone());
         connection
             .object_server()
             .at(SERVICE_PATH, service)
@@ -215,7 +218,10 @@ USAGE:
 OPTIONS:
     --db <PATH>             SQLite database (default: $XDG_DATA_HOME/clipboard-history-manager@local/history.sqlite3)
     --legacy-json <PATH>    Legacy history.json to import once (default: next to the database)
-    --status                Print the Status payload as JSON and exit
+    --status                Describe the database as JSON and exit. Read-only: never creates,
+                            initializes, repairs, migrates or quarantines anything.
+    --migrate               Import the legacy history.json once and exit. The JSON file itself is
+                            only read; the SQLite database is created if it does not exist yet.
     -h, --help              Show this help
     -V, --version           Show the version
 

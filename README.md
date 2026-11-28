@@ -48,6 +48,7 @@ Uninstall: `./uninstall.sh`. Your history is kept in
 | `…/history.json` | the 0.1.x store; **read once, never modified or deleted** |
 | `…/history.json.backup-*` | backups the 0.1.x extension made of files it could not read |
 | `…/history.sqlite3.corrupt-<ms>` | a damaged database, renamed instead of deleted |
+| `~/.cache/clipboard-history-manager@local/outbox.v1.json` | copies still waiting for the service (`0600`, deleted when the queue is empty) |
 
 Migration preserves entry IDs, timestamps, pin state and ordering. A file the old extension refused
 to rewrite (unknown layout, newer version, invalid UTF-8, truncated) is **not imported and not
@@ -65,14 +66,15 @@ pin, Ctrl+1..9 quick select.
 
 | Suite | Command | Needs |
 |---|---|---|
-| Rust core (history, SQLite, migration, quarantine) | `cargo test -p cbh-core` | Rust |
+| Rust core (history, SQLite, migration, quarantine, read-only status) | `cargo test --workspace` | Rust |
 | Extension legacy suite (JSON storage rules, recovery) | `gjs -m tests/run.js` | gjs |
-| JS logic, protocol, outbox | `node tests/node/logic.test.js` (and `protocol`/`outbox`) | Node 20+ |
+| JS logic, protocol, outbox, spool | `node tests/node/logic.test.js` (and `protocol`/`outbox`/`spool`) | Node 20+ |
 | D-Bus end-to-end on a private bus, throw-away database | `scripts/api-smoke.sh` | dbus, python3-gi |
 | Everything above plus the installed service and logs | `scripts/verify-phase2.sh` | the above |
 
-`scripts/verify-phase2.sh` ends with the manual checklist that only a human on a real GNOME session
-can complete (popup behaviour, shortcut, private mode, logout/login).
+`scripts/api-smoke.sh` also proves that `cbh-daemon --status` never creates, modifies or quarantines
+a database, and that `Changed` is emitted. `scripts/verify-phase2.sh` ends with the manual checklist
+that only a human on a real GNOME session can complete.
 
 ## Troubleshooting
 
@@ -85,8 +87,13 @@ busctl --user introspect org.clipboardhistory.Service /org/clipboardhistory/Serv
 gnome-extensions info clipboard-history-manager@local # must say ENABLED
 ```
 
-* **Popup says "Service unavailable"** — the copies are buffered and will be delivered once the
-  service is back; check `systemctl --user status clipboard-history.service`.
+* **Popup says "Service unavailable"** — the copies are spooled to
+  `~/.cache/clipboard-history-manager@local/outbox.v1.json` and delivered once the service is back;
+  nothing is lost unless the shell crashes within the debounce window. Check
+  `systemctl --user status clipboard-history.service`.
+* **Is my history file healthy?** — `cbh-daemon --status` prints a read-only JSON report. It never
+  creates, repairs, migrates or quarantines the database; when the service is running it reports
+  that the numbers are not exact and you should ask the service (`Status()` over D-Bus) instead.
 * **Super+V does nothing** — the extension must be ENABLED; on Wayland log out/in after installing.
   Another extension may grab Super+V.
 * **Super+V stopped opening notifications after uninstalling** — `gsettings reset
@@ -108,8 +115,10 @@ gnome-extensions info clipboard-history-manager@local # must say ENABLED
   match the focused window at copy time, which is best effort on Wayland.
 * The history is plaintext SQLite readable by your user (and, through the session bus, by any process
   of your user).
-* Queued copies live in the shell process: a shell restart discards the queue (the start-up clipboard
-  read covers the common case).
+* Copies pending while the service is down are kept in the spool and survive a shell restart or
+  logout, but a hard crash can lose the last ~400 ms of copies, and more than 500 pending events /
+  1,000,000 characters are dropped oldest-first (logged). See
+  [IPC.md](docs/IPC.md#buffering-and-durability) for the exact loss windows.
 * Export/import of history is not implemented.
 
 ## Repository layout

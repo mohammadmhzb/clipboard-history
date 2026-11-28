@@ -8,12 +8,14 @@ pub mod ids;
 pub mod migration;
 pub mod model;
 pub mod policy;
+pub mod status;
 pub mod store;
 
 pub use error::{Error, Result};
 pub use model::{
     AddRequest, AddResult, CaptureReason, Entry, Limits, Settings, Status,
 };
+pub use status::{read_snapshot, DbSnapshot};
 pub use store::{ImportReport, OpenReport, Store};
 
 /// Version of the D-Bus payload format. Bumped only for breaking payload changes.

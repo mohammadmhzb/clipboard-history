@@ -7,12 +7,13 @@ persisted in SQLite, and are exposed over the **session bus** by `cbh-daemon`.
 GNOME Shell (extension.js, lib/*.js)
   St.Clipboard + owner-changed  ──►  ClipboardService (lib/service.js)
                                         │  Outbox (lib/outbox.js): retries, idempotent event ids
+                                        │  Spool (lib/spool.js, lib/spool-file.js): survives a restart
                                         ▼
                              D-Bus  org.clipboardhistory.Service
-                                        │
+                                        │  methods + Changed signal
                                         ▼
                      cbh-daemon (crates/cbh-daemon)
-                                        │
+                                        │  SQLite work on a blocking thread pool
                                         ▼
                      cbh-core: history rules + SQLite (rusqlite, WAL)
 ```
@@ -105,9 +106,11 @@ start-up, because it is a short-lived choice.
 
 ### Status
 
+While the service is running, `Status()` describes the live store:
+
 ```json
 {
-  "protocol": 1, "version": "0.2.0", "pid": 4242, "uptimeSeconds": 12,
+  "protocol": 1, "version": "0.2.1", "pid": 4242, "uptimeSeconds": 12,
   "entries": 3, "pinned": 1,
   "dbPath": "/home/you/.local/share/clipboard-history-manager@local/history.sqlite3",
   "healthy": true, "note": null, "migrated": true, "startedAtMs": 1700000000000
@@ -117,6 +120,27 @@ start-up, because it is a short-lived choice.
 `healthy` becomes `false` when the database had to be quarantined. `note` then contains the reason
 and the backup path so the shell can tell the user instead of silently losing history.
 
+### `cbh-daemon --status` (offline, strictly read-only)
+
+The command-line form is different on purpose: it must never touch user data.
+
+```json
+{"protocol":1,"version":"0.2.1","readOnly":true,"source":"file","exists":true,
+ "available":true,"exact":true,"initialized":true,"pid":null,"uptimeSeconds":0,
+ "entries":3,"pinned":1,"dbPath":"…/history.sqlite3","healthy":true,"note":null,
+ "migrated":true,"schemaVersion":1,"startedAtMs":0}
+```
+
+* It opens the file with `file:…?immutable=1` and `SQLITE_OPEN_READ_ONLY`, plus `PRAGMA query_only`:
+  no schema creation, no migration, no repair, no quarantine, no `-shm`/`-wal` files.
+* `available` means "these numbers can be trusted"; it is `false` for a missing file, a damaged file,
+  an uninitialized database, or a live service holding uncheckpointed writes.
+* `exact` is `false` in the last case: a non-empty `-wal` belongs to the running service, so the
+  command reports that instead of reading a file that is being written. Ask the running service for
+  `Status()` when you need live numbers.
+* Exit status is 0 whenever the command produced an answer; the JSON says what it found. Nothing is
+  ever deleted or renamed, including a corrupt database.
+
 ### Import report
 
 ```json
@@ -125,6 +149,26 @@ and the backup path so the shell can tell the user instead of silently losing hi
 ```
 
 `status` is one of `no-file`, `already-migrated`, `imported`, `partial`, `invalid`.
+
+## Signals
+
+| Signal | Payload | Emitted when |
+|---|---|---|
+| `Changed` | `(s reason)` | a call actually altered history: `add`, `pin`, `delete`, `clear`, `settings` (limits may prune), `import` |
+
+`Changed` is advisory: it is emitted best-effort after the mutation committed, never for a rejected
+or duplicate `Add`, and clients must not depend on exact delivery (a missed signal only costs a
+refresh). The extension subscribes and refreshes its mirror on it, which also covers writes made by
+another client — for example a future Slint window.
+
+## Concurrency and blocking work
+
+* All SQLite work runs on a blocking thread pool (`blocking::unblock`) and never on the executor
+  thread that serves D-Bus, so a slow disk cannot stall the service.
+* A mutex serialises database operations; each operation is a transaction, so a crash cannot leave
+  a half-applied change.
+* `Changed` is emitted after the transaction commits, so a client that refreshes on the signal sees
+  the new state.
 
 ## Idempotency contract
 
@@ -141,15 +185,40 @@ retrying its event does **not** resurrect it. The extension also refuses to enqu
 | Daemon starts after the shell | The `g-name-owner` watch fires, the shell probes with `Ping`, re-applies settings, reloads history and flushes the outbox. |
 | Daemon crashes | systemd restarts it (`Restart=on-failure`, `RestartSec=1`). The shell marks itself offline, keeps buffering, and recovers on its own. |
 | Daemon restarted by hand | Same as above; SQLite is unaffected because every write is in a transaction. |
-| GNOME Shell restarts | The extension re-enables, reloads history from SQLite and reads the current clipboard once (privacy rules apply) so the last copy is not lost. |
-| User logs out and in | The user unit stops and comes back with the session (`WantedBy=graphical-session.target`) or on first use. |
-| SQLite temporarily unavailable | The daemon exits with a clear error and systemd retries; the shell keeps buffering copies. |
-| SQLite file damaged | It is renamed to `history.sqlite3.corrupt-<ms>` (never deleted), a fresh database is created, `Status.healthy` is `false` and the shell warns once. |
+| GNOME Shell restarts | The extension re-enables, restores the spooled queue from `~/.cache/…/outbox.v1.json`, reloads history from SQLite and reads the current clipboard once (privacy rules apply). Undelivered copies are delivered, not lost. |
+| User logs out and in | The user unit stops and comes back with the session (`WantedBy=graphical-session.target`) or on first use. The spool covers copies that were pending when the session ended. |
+| SQLite temporarily unavailable | The daemon exits with a clear error and systemd retries; the shell keeps buffering copies and spools them. |
+| SQLite file damaged | It is renamed to `history.sqlite3.corrupt-<ms>` (never deleted), a fresh database is created, `Status.healthy` is `false` and the shell warns once. `--status` never does this: it only reports. |
 | Two daemons started | An exclusive lock in `$XDG_RUNTIME_DIR/cbh-daemon.lock` makes the second one exit quietly. |
 
-Buffering limits: at most 500 events, oldest dropped (and logged) when full; retry backoff from
-500 ms to 30 s with jitter. The queue lives in the shell process, so a shell restart discards it —
-the start-up clipboard read covers the common case.
+## Buffering and durability
+
+Clipboard events that cannot be delivered are queued in the shell and mirrored to a spool file:
+
+* At most 500 events or 1,000,000 characters, whichever comes first; the oldest are dropped and the
+  drop is logged.
+* Retry backoff from 500 ms to 30 s with jitter; the queue is retried on every reconnect.
+* The spool is `~/.cache/clipboard-history-manager@local/outbox.v1.json` (`0600`, directory `0700`),
+  written debounced by 400 ms, rewritten on every queue change, and deleted as soon as the queue is
+  empty. It is written synchronously on `disable()`.
+* An unreadable spool is moved to `outbox.v1.json.corrupt-<ms>` and the session continues with an
+  empty queue; nothing is deleted silently.
+
+What can still be lost, precisely:
+
+| Situation | Lost |
+|---|---|
+| Shell crashes (SIGKILL, segfault) within ~400 ms of a copy that the service had not accepted | that one copy (the debounce window) |
+| Cache directory unwritable or disk full | everything still pending; the log says so, memory buffering continues |
+| More than 500 pending events / 1,000,000 characters while the service is down | the oldest events, logged |
+| A spool file that cannot be parsed | the queued copies are moved aside, not delivered |
+
+What is **not** lost: anything the daemon acknowledged (it is in SQLite), and any copy pending at a
+clean shell restart or logout.
+
+Turning on private mode does not retract copies that are already queued: the daemon re-checks policy
+on every `Add`, so they are rejected with `reason: "private"` when they are delivered and are never
+written to the database.
 
 ## Security notes
 
@@ -157,7 +226,8 @@ the start-up clipboard read covers the common case.
   which means **any process of the same user can read the history through this API**. If that is not
   acceptable, the API belongs on a private bus connection with an allow-list.
 * The database is `0600` inside a `0700` directory, and the text is stored unencrypted, exactly like
-  the JSON file before it.
+  the JSON file before it. The spool of undelivered copies (`outbox.v1.json`) has the same
+  permissions and is deleted as soon as it is empty.
 * The daemon never writes, renames or deletes `history.json`; migration only reads it.
 * `ImportLegacy(path)` can make the daemon read an arbitrary file **as the user**. It only reports
   counts, never content, and it is intended for install/repair scripts.

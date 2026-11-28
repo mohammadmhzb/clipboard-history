@@ -15,6 +15,11 @@ EXT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$UUID"
 PASS=0
 FAIL=0
 SKIP=0
+BIN="${XDG_BIN_HOME:-$HOME/.local/bin}/cbh-daemon"
+if [ ! -x "$BIN" ]; then
+  BIN="$ROOT/target/release/cbh-daemon"
+fi
+SPOOL="${XDG_CACHE_HOME:-$HOME/.cache}/clipboard-history-manager@local/outbox.v1.json"
 section() { printf '\n== %s ==\n' "$1"; }
 ok() { PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL  %s\n' "$1"; }
@@ -41,9 +46,9 @@ echo "  gjs         : $(gjs --version 2>/dev/null || echo 'not installed')"
 echo "  node        : $(node --version 2>/dev/null || echo 'not installed')"
 echo "  Database    : $DB"
 
-section "Rust core unit tests"
+section "Rust unit tests"
 if command -v cargo >/dev/null; then
-  capture "cargo test -p cbh-core" "$ROOT" cargo test -p cbh-core
+  capture "cargo test --workspace" "$ROOT" cargo test --workspace
 else
   skip "cargo is not installed"
 fi
@@ -66,7 +71,7 @@ fi
 
 section "Build"
 if command -v cargo >/dev/null; then
-  capture "cargo build --release -p cbh-daemon" "$ROOT" cargo build --release -p cbh-daemon
+  capture "cargo build --workspace" "$ROOT" cargo build --release --workspace
 else
   skip "cargo is not installed"
 fi
@@ -97,6 +102,14 @@ if command -v python3 >/dev/null; then
       *'"healthy":false'*) bad "the running service reports a storage problem (see the note above)" ;;
       *) skip "the service does not report a health flag" ;;
     esac
+    if command -v gdbus >/dev/null; then
+      XML="$(gdbus introspect --session --dest org.clipboardhistory.Service \
+        --object-path /org/clipboardhistory/Service --xml 2>/dev/null)"
+      case "$XML" in
+        *'<signal name="Changed"'*) ok "the service publishes the Changed signal" ;;
+        *) bad "the Changed signal is missing from the interface" ;;
+      esac
+    fi
   else
     skip "the service is not reachable on the session bus (log out/in after installing)"
   fi
@@ -118,6 +131,54 @@ if [ -f "$DB" ]; then
   fi
 else
   bad "no SQLite database yet (copy something with the extension enabled)"
+fi
+
+section "Status command is read-only"
+SERVICE_ACTIVE=0
+if command -v systemctl >/dev/null && systemctl --user is-active --quiet clipboard-history.service; then
+  SERVICE_ACTIVE=1
+fi
+if [ -x "$BIN" ]; then
+  if [ -f "$DB" ]; then
+    CLI_STATUS="$("$BIN" --status 2>/dev/null)"
+    echo "  $CLI_STATUS"
+    case "$CLI_STATUS" in
+      *'"readOnly":true'*) ok "--status declares itself read-only" ;;
+      *) bad "--status did not mark its output as read-only" ;;
+    esac
+    if [ "$SERVICE_ACTIVE" -eq 1 ]; then
+      echo "  the service is running; api-smoke.sh already proves non-mutation on a private bus"
+      skip "hash comparison skipped while the service may be writing"
+    else
+      DB_SHA_BEFORE="$(sha256sum "$DB" | cut -d' ' -f1)"
+      "$BIN" --status >/dev/null 2>&1
+      DB_SHA_AFTER="$(sha256sum "$DB" | cut -d' ' -f1)"
+      if [ "$DB_SHA_BEFORE" = "$DB_SHA_AFTER" ]; then
+        ok "--status did not modify the database"
+      else
+        bad "--status modified the database"
+      fi
+    fi
+  else
+    skip "no database yet to test --status against"
+  fi
+  ABSENT_MARKER="${TMPDIR:-/tmp}/cbh-absent-$$.sqlite3"
+  rm -f "$ABSENT_MARKER"
+  "$BIN" --status --db "$ABSENT_MARKER" >/dev/null 2>&1
+  if [ ! -e "$ABSENT_MARKER" ]; then
+    ok "--status does not create a database that does not exist"
+  else
+    bad "--status created a database it was only asked to describe"
+    rm -f "$ABSENT_MARKER"
+  fi
+else
+  skip "cbh-daemon is not built or installed"
+fi
+
+if [ -f "$SPOOL" ]; then
+  echo "  pending copies from an earlier session are spooled at $SPOOL"
+else
+  echo "  no spooled copies (expected when everything was delivered)"
 fi
 
 section "Extension state"

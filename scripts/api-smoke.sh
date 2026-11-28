@@ -55,6 +55,14 @@ export XDG_RUNTIME_DIR="$TMP/run"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
+# Safety: this test must never work outside its own temporary directory.
+for path in "$DB" "$LEGACY"; do
+  case "$path" in
+    "$TMP"/*) ;;
+    *) echo "refusing to run: $path is outside $TMP"; exit 1 ;;
+  esac
+done
+
 start() {
   "$BIN" --db "$DB" --legacy-json "$LEGACY" >>"$LOG" 2>&1 &
   PID=$!
@@ -78,6 +86,17 @@ stop() {
 echo "Isolated D-Bus smoke test"
 echo "  binary: $BIN"
 echo
+
+# --status must be read-only. Checked before anything else so even a first run is safe.
+ABSENT="$TMP/absent.sqlite3"
+STATUS_ABSENT="$("$BIN" --status --db "$ABSENT" 2>/dev/null)"
+expect_contains "--status reports a missing database as unavailable" "$STATUS_ABSENT" '"available":false'
+expect_contains "--status marks its output as read-only" "$STATUS_ABSENT" '"readOnly":true'
+if [ ! -e "$ABSENT" ]; then
+  ok "--status did not create the missing database"
+else
+  bad "--status created the database it was only asked to describe"
+fi
 
 start || exit 1
 
@@ -141,6 +160,26 @@ LEFT="$(call List '(u)' '[500]')"
 expect_contains "The pinned entry is still there after Clear" "$LEFT" 'keep-me'
 expect_eq "Only the pinned entry is left" "$(printf '%s' "$LEFT" | json_len)" "1"
 
+# Changed signal: a client must be able to learn about mutations without polling.
+python3 "$HERE/dbus-call.py" --watch-signal Changed 5000 > "$TMP/signal.out" 2>&1 &
+WATCH=$!
+for _ in $(seq 1 60); do
+  if grep -q '^ready' "$TMP/signal.out" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+SIGNAL_ID="$(call Add '(sssasas)' '["signal-probe","evt-signal","",[],[]]' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("entryId",""))')"
+wait "$WATCH"
+WATCH_STATUS=$?
+if [ "$WATCH_STATUS" -eq 0 ] && grep -q 'signal Changed' "$TMP/signal.out"; then
+  ok "the Changed signal is emitted for a new copy"
+else
+  bad "no Changed signal was received"
+  sed 's/^/      /' "$TMP/signal.out"
+fi
+if [ -n "$SIGNAL_ID" ]; then call Delete '(s)' "[\"$SIGNAL_ID\"]" >/dev/null; fi
+expect_eq "The signal probe left the history unchanged" "$(call List '(u)' '[500]' | json_len)" "1"
+
 # Settings are clamped server side and privacy is enforced by the daemon, not only by the shell.
 SETTINGS="$(call UpdateSettings '(s)' '["{\"limits\":{\"maxEntries\":1,\"maxChars\":50},\"monitoringEnabled\":true}"]')"
 expect_contains "UpdateSettings() clamps maxEntries into range" "$SETTINGS" '"maxEntries":10'
@@ -154,6 +193,21 @@ call UpdateSettings '(s)' '["{\"privateMode\":false}"]' >/dev/null
 
 # Migration: valid records are imported, damaged ones are skipped, the file is never rewritten.
 stop
+
+# --status on a quiescent database: exact numbers, and the file must be byte-identical afterwards.
+DB_SHA_BEFORE="$(sha256sum "$DB" | cut -d' ' -f1)"
+TMP_LISTING_BEFORE="$(ls -1 "$TMP" | sort)"
+STATUS_FILE="$("$BIN" --status --db "$DB" 2>/dev/null)"
+expect_contains "--status reports the stored entry count" "$STATUS_FILE" '"entries":1'
+expect_contains "--status reports the database as readable" "$STATUS_FILE" '"available":true'
+DB_SHA_AFTER="$(sha256sum "$DB" | cut -d' ' -f1)"
+expect_eq "--status leaves the database byte-identical" "$DB_SHA_AFTER" "$DB_SHA_BEFORE"
+if [ "$(ls -1 "$TMP" | sort)" = "$TMP_LISTING_BEFORE" ]; then
+  ok "--status creates no side files or quarantine copies"
+else
+  bad "--status changed the contents of the data directory"
+fi
+
 cat > "$LEGACY" <<'JSON'
 {"version":1,"entries":[
   {"id":"legacy-1","text":"imported pinned","ts":1700000000000,"pinned":true},
@@ -183,6 +237,16 @@ expect_contains "Previously imported entries are still served" "$AFTER_DAMAGED" 
 stop
 rm -f "$DB"-wal "$DB"-shm
 printf 'this is not a sqlite database' > "$DB"
+
+# Even a corrupt database must only be reported by --status, never touched.
+STATUS_CORRUPT="$("$BIN" --status --db "$DB" 2>/dev/null)"
+expect_contains "--status reports a corrupt database as unhealthy" "$STATUS_CORRUPT" '"healthy":false'
+if compgen -G "$DB.corrupt-*" >/dev/null; then
+  bad "--status quarantined the corrupt database"
+else
+  ok "--status did not quarantine the corrupt database"
+fi
+
 start || exit 1
 STATUS="$(call Status)"
 expect_contains "A damaged database is reported as unhealthy" "$STATUS" '"healthy":false'
