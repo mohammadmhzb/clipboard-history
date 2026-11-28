@@ -18,7 +18,7 @@ EXTENSION_ONLY=0
 case "${1:-}" in
   --extension-only) EXTENSION_ONLY=1 ;;
   --help|-h)
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   "") ;;
