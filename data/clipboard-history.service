@@ -4,8 +4,10 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-Type=dbus
-BusName=org.clipboardhistory.Service
+# Type=simple on purpose: a user unit cannot reliably watch a name on the session bus, and nothing
+# depends on the unit being "ready". D-Bus activation and the extension detect readiness themselves
+# by watching org.clipboardhistory.Service (lib/service.js probes with Ping).
+Type=simple
 ExecStart=@BIN@
 Restart=on-failure
 RestartSec=1

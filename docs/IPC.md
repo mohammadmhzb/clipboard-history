@@ -26,7 +26,7 @@ GNOME Shell (extension.js, lib/*.js)
 | Object path | `/org/clipboardhistory/Service` |
 | Interface | `org.clipboardhistory.Service` |
 | Activation | `~/.local/share/dbus-1/services/org.clipboardhistory.Service.service` |
-| Unit | `clipboard-history.service` (systemd user unit, `Type=dbus`) |
+| Unit | `clipboard-history.service` (systemd user unit, `Type=simple`) |
 
 Payloads are **JSON strings** rather than D-Bus structs. Adding a field is then a non-breaking change
 and both sides can stay independent; every client must treat unknown fields as absent. The version

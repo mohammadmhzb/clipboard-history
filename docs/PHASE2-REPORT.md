@@ -25,7 +25,7 @@ the extension's tested semantics (the 0.1.x rules were treated as the specificat
 | `lib/service.js` | D-Bus client: proxy, name-owner watch, retry loop, settings cache |
 | `lib/outbox.js` | bounded, idempotent, backoff retry queue |
 | `lib/protocol.js` | payload parsing/validation and settings mapping |
-| `data/clipboard-history.service` | systemd user unit template (`Type=dbus`) |
+| `data/clipboard-history.service` | systemd user unit template (`Type=simple`, `Restart=on-failure`) |
 | `data/org.clipboardhistory.Service.service` | D-Bus activation template |
 | `scripts/api-smoke.sh` | end-to-end API test on a private bus, temporary DB |
 | `scripts/verify-phase2.sh` | everything runnable plus the manual checklist |
@@ -82,8 +82,9 @@ Full specification: [`IPC.md`](IPC.md). Summary:
 
 ## 5. Service lifecycle
 
-* **Start**: D-Bus activation file → `clipboard-history.service` (`Type=dbus`, `BusName=`), so the
-  first call from the extension starts it. No terminal command required.
+* **Start**: D-Bus activation file → `clipboard-history.service` (user unit, `Type=simple`), so the
+  first call from the extension starts it. Readiness is detected by the bus and by the shell's
+  `Ping` probe, not by systemd name-watching, which is unreliable for user units.
 * **Single instance**: exclusive lock on `$XDG_RUNTIME_DIR/cbh-daemon.lock`; a second process exits
   with status 0. systemd also enforces one instance.
 * **Duplicate clipboard events**: prevented twice — the outbox refuses to enqueue an event id it
