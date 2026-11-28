@@ -1,73 +1,126 @@
-# Clipboard History (GNOME Shell extension)
+# Clipboard History
 
-Super+V clipboard history for GNOME on Wayland (X11 too): search, pin, keyboard navigation, privacy controls.
-Text only. Everything stays on your machine.
+Super+V clipboard history for GNOME on Wayland (X11 too): search, pin, keyboard navigation, privacy
+controls. The user interface stayed exactly as it was; history, persistence and privacy decisions
+now live in a small Rust service with SQLite, so the same core can later serve a standalone UI and
+the Windows/macOS integrations.
 
-> **Status: v0.1, not yet verified inside a live GNOME Shell.**
-> Unit tests (history, search, privacy rules, storage, recovery) pass under real `gjs`. The Shell-bound parts
-> (monitor, popup, shortcut, prefs) have been syntax-checked only. See "Verify on your machine" below, and
-> please report what breaks: GNOME Shell APIs shift between releases and I could not run Shell where this was written.
+* **Extension** (`extension.js`, `lib/`) — platform adapter: event-driven clipboard capture through
+  `St.Clipboard`, the popup, the shortcut, the preferences.
+* **Service** (`crates/cbh-daemon`) — owns history and storage, speaks D-Bus.
+* **Core** (`crates/cbh-core`) — every rule: dedupe, pins, limits, retention, search, privacy policy,
+  SQLite persistence, migration. No GNOME, no D-Bus, fully unit-tested.
+
+Phase 2 is about this integration; see [`docs/IPC.md`](docs/IPC.md) for the API and
+[`docs/PHASE2-REPORT.md`](docs/PHASE2-REPORT.md) for what was verified and what was not.
 
 ## Install
+
+Requirements: GNOME Shell 45–51 on Wayland or X11, `glib-compile-schemas`, and for the service a Rust
+toolchain plus a C compiler:
+
+```bash
+sudo apt install build-essential dbus libglib2.0-bin sqlite3 python3-gi
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && source "$HOME/.cargo/env"
+```
+
+Then:
+
 ```bash
 ./install.sh
-# Wayland: log out and back in (Shell cannot restart in place), then:
+# Wayland: log out and back in (the Shell cannot restart in place), then:
 gnome-extensions enable clipboard-history-manager@local
 gnome-extensions prefs  clipboard-history-manager@local
 ```
-Uninstall: `./uninstall.sh` (your history file is kept; delete `~/.local/share/clipboard-history-manager@local/history.json` to erase it).
-Targets GNOME Shell 45–50 (ES-module extensions). Older versions are not supported.
 
-## Architecture (and why)
-A Shell extension alone is sufficient: no helper process, no extra service, no Electron/Python.
-GNOME Shell *is* the Wayland compositor, so it is the one process allowed to observe clipboard ownership and read it
-regardless of which app has focus. A normal Wayland client cannot do that (it can only read the clipboard while focused,
-which is why polling-based tools fail on Wayland).
+`install.sh` builds and installs `~/.local/bin/cbh-daemon`, the systemd user unit
+`clipboard-history.service`, the D-Bus activation file, and the extension itself. It then runs the
+one-way migration and prints the service status. `./install.sh --extension-only` skips the service.
 
-| Module | Role |
+Uninstall: `./uninstall.sh`. Your history is kept in
+`~/.local/share/clipboard-history-manager@local/` — delete that directory to erase it.
+
+## Data and migration
+
+| File | Role |
 |---|---|
-| `lib/monitor.js` ClipboardMonitor | `global.display.get_selection()` `owner-changed` signal (event-driven, zero polling) -> `St.Clipboard.get_text` |
-| `lib/history.js` ClipboardHistory | pure logic: dedupe, limits, retention, pins, load validation |
-| `lib/storage.js` HistoryStorage | JSON in `~/.local/share/<uuid>/history.json`, mode 0600, atomic async writes, corrupt-file quarantine |
-| `lib/popup.js` ClipboardPopup | St widgets, modal grab, keyboard handling; built per opening, destroyed on close |
-| `lib/search.js` SearchController | case-insensitive filter, highlighting, debounce |
-| `lib/privacy.js` PrivacyManager | pause / private mode / password-manager hint / excluded apps |
-| `lib/shortcut.js` KeyboardShortcutManager | `Main.wm.addKeybinding` + conflict handling |
-| `prefs.js` + GSettings schema | settings (Adw/GTK4) |
+| `~/.local/share/clipboard-history-manager@local/history.sqlite3` | the active store (WAL, `0600`, directory `0700`) |
+| `…/history.json` | the 0.1.x store; **read once, never modified or deleted** |
+| `…/history.json.backup-*` | backups the 0.1.x extension made of files it could not read |
+| `…/history.sqlite3.corrupt-<ms>` | a damaged database, renamed instead of deleted |
 
-## What works, and the honest limits
-- **Detecting copies**: reliable via `owner-changed`. Text only; images/other MIME types are deliberately not captured.
-- **Restoring**: selecting an entry sets the clipboard and closes the popup; you press Ctrl+V. This is the guaranteed behaviour.
-- **Auto-paste**: GNOME has no supported "paste into previously focused app" API. An *opt-in, off-by-default, experimental*
-  setting sends Ctrl+V through the compositor's own virtual keyboard (no uinput/xdotool). Terminals need Ctrl+Shift+V and won't paste.
-- **Super+V conflict**: GNOME binds Super+V to the notification list. While enabled, the extension removes that accelerator from
-  `org.gnome.shell.keybindings` and restores the original value on disable (backup stored in `conflict-backup`). This edits your
-  user dconf settings only, and is reversible. Or choose another shortcut in settings.
-- **Launch at login**: an enabled extension is loaded by GNOME at login; there is no separate toggle.
-- **Sensitive data**: only password managers that flag secrets with the `x-kde-passwordManagerHint` MIME type are skipped
-  (checked before the text is read). There is no general secret detection. Use Private mode or pause for everything else.
-- **Excluded apps**: best effort. Wayland doesn't reveal who owns the selection, so the *focused window* at copy time is matched.
-- **Storage**: plaintext JSON, readable only by your user. Not encrypted.
-- **Not implemented**: export/import (optional in the spec), image support.
-- **Rendering**: up to 100 recent rows are drawn at once; search always covers the full history.
+Migration preserves entry IDs, timestamps, pin state and ordering. A file the old extension refused
+to rewrite (unknown layout, newer version, invalid UTF-8, truncated) is **not imported and not
+touched**; a partly damaged file contributes its readable records only, and that is reported in the
+journal. Importing is idempotent: the SHA-256 of the file is remembered, so restarting the service
+cannot duplicate entries, and a repaired file is imported again.
 
 ## Keys
-Up/Down/PageUp/PageDown navigate, Enter copies, Esc closes, Ctrl+F focus search, Ctrl+Backspace clear search,
-Delete removes the selected entry (when the search box is empty; Ctrl+Delete always), Ctrl+P pin, Ctrl+1..9 quick select.
 
-## Verify on your machine
-```bash
-gjs -m tests/run.js                                   # logic tests
-journalctl -f -o cat /usr/bin/gnome-shell             # watch for errors while testing
-dbus-run-session -- gnome-shell --nested --wayland    # (GNOME <49) try without logging out; newer: gnome-shell --devkit
-```
-Manual checklist: copy text in 2-3 apps (incl. Persian); Super+V opens/toggles; search; pin then reboot; Private mode then copy;
-KeePassXC copy is skipped; Escape and outside-click close; after disable, Super+V opens GNOME's notification list again.
+Up/Down/PageUp/PageDown navigate, Enter copies, Esc closes, Ctrl+F focus search, Ctrl+Backspace clear
+search, Delete removes the selected entry (when the search box is empty; Ctrl+Delete always), Ctrl+P
+pin, Ctrl+1..9 quick select.
+
+## Tests
+
+| Suite | Command | Needs |
+|---|---|---|
+| Rust core (history, SQLite, migration, quarantine) | `cargo test -p cbh-core` | Rust |
+| Extension legacy suite (JSON storage rules, recovery) | `gjs -m tests/run.js` | gjs |
+| JS logic, protocol, outbox | `node tests/node/logic.test.js` (and `protocol`/`outbox`) | Node 20+ |
+| D-Bus end-to-end on a private bus, throw-away database | `scripts/api-smoke.sh` | dbus, python3-gi |
+| Everything above plus the installed service and logs | `scripts/verify-phase2.sh` | the above |
+
+`scripts/verify-phase2.sh` ends with the manual checklist that only a human on a real GNOME session
+can complete (popup behaviour, shortcut, private mode, logout/login).
 
 ## Troubleshooting
-- *Extension not listed after install*: on Wayland log out/in.
-- *Super+V does nothing*: `gnome-extensions info clipboard-history-manager@local` (state must be ENABLED); check the journal command above;
-  check no other extension grabs Super+V.
-- *Super+V no longer opens notifications after removing the extension*: `gsettings reset org.gnome.shell.keybindings toggle-message-tray`.
-- *History empty after update*: a corrupt file is moved to `history.json.corrupt`.
-- *Settings window errors*: `gnome-extensions prefs ...` from a terminal prints them.
+
+```bash
+systemctl --user status clipboard-history.service     # is the service alive?
+journalctl --user -u clipboard-history.service -b     # service log (migration, errors)
+journalctl -b /usr/bin/gnome-shell -o cat | grep clipboard-history   # extension log
+cbh-daemon --status                                   # JSON status, works while it runs
+busctl --user introspect org.clipboardhistory.Service /org/clipboardhistory/Service
+gnome-extensions info clipboard-history-manager@local # must say ENABLED
+```
+
+* **Popup says "Service unavailable"** — the copies are buffered and will be delivered once the
+  service is back; check `systemctl --user status clipboard-history.service`.
+* **Super+V does nothing** — the extension must be ENABLED; on Wayland log out/in after installing.
+  Another extension may grab Super+V.
+* **Super+V stopped opening notifications after uninstalling** — `gsettings reset
+  org.gnome.shell.keybindings toggle-message-tray`.
+* **History is empty but `history.json` has entries** — look for `migration:` lines in the service
+  log; a damaged file is intentionally not imported. `cbh-daemon --migrate` prints the verdict, and
+  the file is still there for recovery.
+* **`cargo build` fails on `libsqlite3-sys`** — install `build-essential`; the `bundled` feature
+  compiles SQLite itself, no `libsqlite3-dev` needed.
+* **Settings window errors** — run `gnome-extensions prefs clipboard-history-manager@local` from a
+  terminal to see them.
+
+## Honest limits
+
+* Text only; images and other MIME types are not captured.
+* Automatic paste is opt-in and experimental (`auto-paste`): GNOME has no supported "paste into the
+  previously focused app" API. Terminals need Ctrl+Shift+V.
+* Password-manager detection only covers the `x-kde-passwordManagerHint` MIME type; excluded apps
+  match the focused window at copy time, which is best effort on Wayland.
+* The history is plaintext SQLite readable by your user (and, through the session bus, by any process
+  of your user).
+* Queued copies live in the shell process: a shell restart discards the queue (the start-up clipboard
+  read covers the common case).
+* Export/import of history is not implemented.
+
+## Repository layout
+
+```
+extension.js prefs.js lib/ schemas/ stylesheet.css   GNOME extension
+tests/run.js                                         gjs suite (0.1.x data-loss guarantees)
+tests/node/*.test.js                                 Node suite (logic, protocol, outbox)
+crates/cbh-core                                      rules + SQLite + migration (no GNOME/D-Bus)
+crates/cbh-daemon                                    D-Bus service + systemd/D-Bus activation
+data/                                                unit and activation templates
+docs/IPC.md                                          API, lifecycle, recovery, security
+scripts/                                             isolated end-to-end test, verification
+```

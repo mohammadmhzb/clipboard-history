@@ -36,6 +36,11 @@
 .cbh-clear { border-radius: 8px; padding: 4px 10px; font-size: 9pt; }
 .cbh-clear:hover { background-color: rgba(224,27,36,0.35); }
 
+/* Only visible while the Rust service is unavailable or the storage is degraded. */
+.cbh-status { font-size: 8.5pt; padding: 4px 6px 0 6px; }
+.cbh-dark .cbh-status  { color: #f5c211; }
+.cbh-light .cbh-status { color: #9a5b00; }
+
 .cbh-empty { spacing: 8px; padding: 40px 0; }
 .cbh-empty-icon { color: rgba(128,128,128,0.7); }
 .cbh-empty-title { font-weight: bold; font-size: 12pt; }

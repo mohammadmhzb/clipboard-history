@@ -1,0 +1,2 @@
+# Normalise line endings so shell scripts keep working when the tree is copied to Linux.
+* text=auto eol=lf

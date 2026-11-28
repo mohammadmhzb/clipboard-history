@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.clipboardhistory.Service
+Exec=@BIN@
+SystemdService=clipboard-history.service

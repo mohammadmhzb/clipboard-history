@@ -1,0 +1,11 @@
+{
+  "name": "clipboard-history",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Clipboard History: GNOME extension + Rust/SQLite service",
+  "scripts": {
+    "test": "node --test tests/node/",
+    "test:js": "node --test tests/node/"
+  }
+}

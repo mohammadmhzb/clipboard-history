@@ -5,14 +5,26 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {ClipboardHistory} from './lib/history.js';
-import {HistoryStorage} from './lib/storage.js';
 import {PrivacyManager} from './lib/privacy.js';
 import {ClipboardMonitor} from './lib/monitor.js';
 import {KeyboardShortcutManager} from './lib/shortcut.js';
 import {ClipboardPopup} from './lib/popup.js';
+import {ClipboardService} from './lib/service.js';
+import {describeStatus, settingsFromGs} from './lib/protocol.js';
 
 const PASTE_DELAY_MS = 120;
+
+// Settings that the daemon needs. Everything else (theme, position, shortcut, auto-paste) stays a
+// pure UI concern inside the shell.
+const DAEMON_SETTINGS = [
+    'max-entries',
+    'retention-days',
+    'max-entry-chars',
+    'excluded-apps',
+    'detect-password-hints',
+    'monitoring-enabled',
+    'private-mode',
+];
 
 export default class ClipboardHistoryExtension extends Extension {
     enable() {
@@ -22,41 +34,45 @@ export default class ClipboardHistoryExtension extends Extension {
         this._signalIds = [];
         this._sources = new Set();
 
-        this._history = new ClipboardHistory();
-        this._applyLimits();
-        this._storage = new HistoryStorage(GLib.build_filenamev([GLib.get_user_data_dir(), this.uuid]));
-        this._privacy = new PrivacyManager(key => this._settings.get_value(key).recursiveUnpack());
-        this._monitor = new ClipboardMonitor({privacy: this._privacy, onText: t => this._onClipboardText(t)});
-        this._shortcut = new KeyboardShortcutManager(this._settings, () => this._togglePopup());
+        // Read-only mirror of the history that Rust owns. The popup renders this; every mutation
+        // goes through the service and the mirror is reloaded afterwards.
+        this._entries = [];
+        this._serviceState = {state: 'starting', pending: 0, status: null};
+        this._warnedStorage = false;
 
-        for (const key of ['max-entries', 'retention-days', 'max-entry-chars']) {
-            this._signalIds.push(this._settings.connect(`changed::${key}`, () => {
-                this._applyLimits();
-                if (this._history.prune()) this._save();
-            }));
+        this._privacy = new PrivacyManager(key => this._settings.get_value(key).recursiveUnpack());
+        this._monitor = new ClipboardMonitor({
+            privacy: this._privacy,
+            onText: (text, meta) => this._onClipboardText(text, meta),
+        });
+        this._shortcut = new KeyboardShortcutManager(this._settings, () => this._togglePopup());
+        this._service = new ClipboardService({
+            onEntries: entries => this._onEntries(entries),
+            onState: state => this._onServiceState(state),
+        });
+
+        for (const key of DAEMON_SETTINGS) {
+            this._signalIds.push(this._settings.connect(`changed::${key}`, () => this._pushSettings()));
         }
         this._lastClearRequest = this._settings.get_int('clear-history-request');
         this._signalIds.push(this._settings.connect('changed::clear-history-request', () => {
-            const n = this._settings.get_int('clear-history-request');
-            if (n !== this._lastClearRequest) {
-                this._lastClearRequest = n;
-                this._history.clear();
-                this._save();
-            }
+            const request = this._settings.get_int('clear-history-request');
+            if (request === this._lastClearRequest) return;
+            this._lastClearRequest = request;
+            void this._service.clear(true);
         }));
 
         this._shortcut.enable();
         console.log(`clipboard-history: shortcut registered: ${this._settings.get_strv('toggle-shortcut')}`);
 
-        // Start capturing only once the stored history is loaded, so loading can't overwrite new entries.
-        this._storage.load((data, problem) => {
-            if (!this._alive) return;
-            if (problem) this._reportStorageProblem(problem);
-            if (data) this._history.load(data);
-            if (this._history.prune()) this._save();
-            this._monitor.enable();
-            console.log(`clipboard-history: monitor started, ${this._history.entries.length} entries loaded`);
-        });
+        // Starts the daemon through D-Bus activation if it is not running. Nothing here blocks.
+        this._service.enable();
+        this._pushSettings();
+
+        this._monitor.enable();
+        // A copy made while the shell was restarting would otherwise be lost; the daemon's
+        // deduplication makes this a no-op when the clipboard already is the newest entry.
+        this._monitor.captureCurrent();
     }
 
     disable() {
@@ -69,34 +85,39 @@ export default class ClipboardHistoryExtension extends Extension {
         this._signalIds = [];
         for (const id of this._sources ?? []) GLib.source_remove(id);
         this._sources = null;
-        this._storage?.destroy();     // flushes pending writes synchronously
+        this._service?.disable();
         this._vkeyboard = null;
-        this._monitor = this._shortcut = this._storage = this._history = this._privacy = this._settings = null;
+        this._entries = [];
+        this._monitor = this._shortcut = this._service = this._privacy = this._settings = null;
     }
 
-    _applyLimits() {
-        this._history.maxEntries = this._settings.get_int('max-entries');
-        this._history.retentionDays = this._settings.get_int('retention-days');
-        this._history.maxChars = this._settings.get_int('max-entry-chars');
+    _pushSettings() {
+        if (!this._service) return;
+        void this._service.updateSettings(
+            settingsFromGs(key => this._settings.get_value(key).recursiveUnpack()));
     }
 
-    _reportStorageProblem({backupPath}) {
-        Main.notify('Clipboard History',
-            'The saved history could not be read completely. The file was left unchanged and new ' +
-            'copies are not being saved.' + (backupPath ? ` Backup: ${backupPath}` : ''));
-    }
-
-    _save() {
-        this._storage.scheduleSave(() => this._history.serialize());
-    }
-
-    _onClipboardText(text) {
-        // The monitor already checked privacy; private mode never reaches this point.
+    _onClipboardText(text, meta) {
         console.log(`clipboard-history: captured text (${text.length} chars)`);
-        if (this._history.add(text)) {
-            this._save();
-            if (this._popup?.isOpen) this._popup._search.run();
+        this._service.add(text, meta);
+    }
+
+    _onEntries(entries) {
+        this._entries = entries;
+        this._popup?.refresh();
+    }
+
+    _onServiceState(state) {
+        this._serviceState = state;
+        this._popup?.setStatus(describeStatus(state));
+        if (state.state === 'offline')
+            console.log(`clipboard-history: service unavailable, ${state.pending} cop(y/ies) buffered`);
+        const note = state.status?.note;
+        if (state.status?.healthy === false && note && !this._warnedStorage) {
+            this._warnedStorage = true;
+            Main.notify('Clipboard History', `History storage is degraded: ${note}`);
         }
+        if (state.status?.healthy) this._warnedStorage = false;
     }
 
     _resolveTheme() {
@@ -113,19 +134,30 @@ export default class ClipboardHistoryExtension extends Extension {
             return;
         }
         this._popup = new ClipboardPopup({
-            history: this._history,
+            source: {
+                getEntries: () => this._entries,
+                search: (query, limit) => this._service.search(query, limit),
+                reload: () => this._service.refresh(),
+            },
+            statusText: describeStatus(this._serviceState),
             theme: this._resolveTheme(),
             position: this._settings.get_string('popup-position'),
             actions: {
                 select: entry => this._restore(entry),
-                togglePin: entry => { this._history.togglePin(entry.id); this._save(); },
-                remove: entry => { this._history.remove(entry.id); this._save(); },
-                clear: () => { this._history.clear(); this._save(); },
+                togglePin: entry => this._service.pin(entry.id, !entry.pinned),
+                remove: entry => this._service.remove(entry.id),
+                clear: () => this._service.clear(true),
             },
         });
         const opened = this._popup.open();
         console.log(`clipboard-history: popup opened=${opened}`);
-        if (!opened) this._popup = null;
+        if (!opened) {
+            this._popup = null;
+            return;
+        }
+        // The mirror may be stale after a long time; ask for a fresh page and the service state.
+        void this._service.status();
+        void this._service.refresh();
     }
 
     /**

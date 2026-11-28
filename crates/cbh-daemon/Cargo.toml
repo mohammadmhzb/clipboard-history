@@ -1,0 +1,22 @@
+[package]
+name = "cbh-daemon"
+description = "Clipboard History background service: owns SQLite history and speaks D-Bus."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cbh-daemon"
+path = "src/main.rs"
+
+[dependencies]
+cbh-core = { path = "../cbh-core" }
+serde_json = { workspace = true }
+zbus = "4"
+futures-lite = "2"
+async-io = "2"
+fs2 = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
