@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.clipboard-history-manager" path="/org/gnome/shell/extensions/clipboard-history-manager/">
+    <key name="toggle-shortcut" type="as">
+      <default>['&lt;Super&gt;v']</default>
+      <summary>Shortcut that toggles the popup</summary>
+    </key>
+    <key name="max-entries" type="i">
+      <range min="10" max="5000"/>
+      <default>200</default>
+      <summary>Maximum number of unpinned entries kept</summary>
+    </key>
+    <key name="retention-days" type="i">
+      <range min="0" max="3650"/>
+      <default>0</default>
+      <summary>Delete unpinned entries older than N days (0 = keep forever)</summary>
+    </key>
+    <key name="max-entry-chars" type="i">
+      <range min="100" max="5000000"/>
+      <default>100000</default>
+      <summary>Entries longer than this many characters are ignored</summary>
+    </key>
+    <key name="theme" type="s">
+      <choices><choice value="system"/><choice value="dark"/><choice value="light"/></choices>
+      <default>'system'</default>
+      <summary>Popup theme</summary>
+    </key>
+    <key name="popup-position" type="s">
+      <choices><choice value="center"/><choice value="pointer"/></choices>
+      <default>'center'</default>
+      <summary>Where the popup opens</summary>
+    </key>
+    <key name="monitoring-enabled" type="b">
+      <default>true</default>
+      <summary>Capture clipboard changes</summary>
+    </key>
+    <key name="private-mode" type="b">
+      <default>false</default>
+      <summary>Do not record (or persist) anything while enabled</summary>
+    </key>
+    <key name="detect-password-hints" type="b">
+      <default>true</default>
+      <summary>Skip clipboard content flagged by the source app as a password-manager secret</summary>
+    </key>
+    <key name="excluded-apps" type="as">
+      <default>[]</default>
+      <summary>Window class / app ids whose copies are never recorded (best effort)</summary>
+    </key>
+    <key name="auto-paste" type="b">
+      <default>false</default>
+      <summary>Experimental: send Ctrl+V after selecting an entry</summary>
+    </key>
+    <key name="clear-history-request" type="i">
+      <default>0</default>
+      <summary>Incremented by the preferences window to ask the shell to clear unpinned history</summary>
+    </key>
+    <key name="conflict-backup" type="s">
+      <default>'{}'</default>
+      <summary>Internal: original values of shell shortcuts that we temporarily freed</summary>
+    </key>
+  </schema>
+</schemalist>

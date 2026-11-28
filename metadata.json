@@ -1,0 +1,9 @@
+{
+  "uuid": "clipboard-history-manager@local",
+  "name": "Clipboard History",
+  "description": "Super+V clipboard history popup with search, pinning and privacy controls. Text only, stored locally.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "settings-schema": "org.gnome.shell.extensions.clipboard-history-manager",
+  "gettext-domain": "clipboard-history-manager",
+  "version-name": "0.1.5"
+}

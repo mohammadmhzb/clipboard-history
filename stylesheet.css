@@ -1,0 +1,41 @@
+.cbh-panel { border-radius: 20px; padding: 12px; spacing: 8px; box-shadow: 0 10px 36px rgba(0,0,0,0.45); }
+.cbh-dark  { background-color: #2a2a2e; color: #f2f2f2; border: 1px solid rgba(255,255,255,0.10); }
+.cbh-light { background-color: #fafafb; color: #2e3436; border: 1px solid rgba(0,0,0,0.12); }
+
+.cbh-search { border-radius: 12px; padding: 8px 12px; min-height: 22px; font-size: 11pt; }
+.cbh-dark .cbh-search  { background-color: rgba(255,255,255,0.08); color: #fff; border: 1px solid transparent; }
+.cbh-light .cbh-search { background-color: rgba(0,0,0,0.06); color: #1e1e1e; border: 1px solid transparent; }
+.cbh-search:focus { border: 1px solid #3584e4; }
+.cbh-search-icon { icon-size: 16px; margin-right: 8px; }
+
+.cbh-scroll { padding: 0; }
+.cbh-list { spacing: 4px; padding-right: 4px; }
+.cbh-section { font-size: 9pt; font-weight: bold; padding: 8px 6px 2px 6px; }
+.cbh-dark .cbh-section  { color: rgba(255,255,255,0.55); }
+.cbh-light .cbh-section { color: rgba(0,0,0,0.55); }
+
+.cbh-row { border-radius: 12px; padding: 8px 8px 8px 12px; text-align: left; }
+.cbh-dark .cbh-row  { background-color: rgba(255,255,255,0.05); }
+.cbh-light .cbh-row { background-color: rgba(0,0,0,0.04); }
+.cbh-dark .cbh-row:hover  { background-color: rgba(255,255,255,0.10); }
+.cbh-light .cbh-row:hover { background-color: rgba(0,0,0,0.08); }
+.cbh-row:selected, .cbh-row:selected:hover { background-color: rgba(53,132,228,0.55); }
+.cbh-preview { font-size: 10.5pt; }
+.cbh-index { font-size: 8pt; padding: 0 8px; }
+.cbh-dark .cbh-index  { color: rgba(255,255,255,0.45); }
+.cbh-light .cbh-index { color: rgba(0,0,0,0.45); }
+
+.cbh-icon-button { border-radius: 8px; padding: 6px; }
+.cbh-icon-button:hover { background-color: rgba(128,128,128,0.25); }
+.cbh-icon-button:checked { background-color: rgba(53,132,228,0.6); color: #fff; }
+
+.cbh-footer { padding: 2px 4px 0 4px; spacing: 8px; }
+.cbh-hint { font-size: 8.5pt; }
+.cbh-dark .cbh-hint  { color: rgba(255,255,255,0.5); }
+.cbh-light .cbh-hint { color: rgba(0,0,0,0.5); }
+.cbh-clear { border-radius: 8px; padding: 4px 10px; font-size: 9pt; }
+.cbh-clear:hover { background-color: rgba(224,27,36,0.35); }
+
+.cbh-empty { spacing: 8px; padding: 40px 0; }
+.cbh-empty-icon { color: rgba(128,128,128,0.7); }
+.cbh-empty-title { font-weight: bold; font-size: 12pt; }
