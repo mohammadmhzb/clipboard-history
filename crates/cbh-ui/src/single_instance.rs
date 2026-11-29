@@ -26,6 +26,9 @@ impl Primary {
     }
 }
 
+/// Written in front of the pid so a stale or foreign file is never used to signal a random process.
+const PID_PREFIX: &str = "cbh-ui ";
+
 fn lock_path(name: &str) -> PathBuf {
     #[cfg(unix)]
     let name = format!("{name}-{}", unsafe { libc::getuid() });
@@ -64,13 +67,15 @@ pub fn acquire(name: &str) -> std::io::Result<Instance> {
     // We are the primary instance: remember our pid so a later launch can signal us.
     lock.set_len(0)?;
     lock.seek(SeekFrom::Start(0))?;
-    write!(lock, "{}", std::process::id())?;
+    write!(lock, "{PID_PREFIX}{}", std::process::id())?;
     lock.flush()?;
 
     let activation = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     {
         // A launch of a second instance raises SIGUSR1; the UI thread polls this flag with a timer.
+        // Note: signal-hook keeps the handler for the life of the process, which is exactly what a
+        // real application wants. The unit test registers one handler per test process.
         if let Err(err) = signal_hook::flag::register(
             signal_hook::consts::SIGUSR1,
             Arc::clone(&activation),
@@ -87,13 +92,20 @@ fn request_show(path: &std::path::Path) {
     let Ok(contents) = std::fs::read_to_string(path) else {
         return;
     };
-    let Ok(pid) = contents.trim().parse::<i32>() else {
+    let Some(pid) = contents
+        .trim()
+        .strip_prefix(PID_PREFIX)
+        .and_then(|rest| rest.trim().parse::<i32>().ok())
+    else {
         return;
     };
-    if pid > 0 {
-        // Safe: kill() with a signal number is a plain syscall; failures are ignored on purpose
-        // (the other process may have just exited).
-        unsafe {
+    if pid <= 0 {
+        return;
+    }
+    // Safe: `kill(pid, 0)` only checks liveness, and SIGUSR1 is sent only to a process that still
+    // exists. Anything unexpected (empty, foreign or stale file) results in no signal at all.
+    unsafe {
+        if libc::kill(pid, 0) == 0 {
             libc::kill(pid, signal_hook::consts::SIGUSR1);
         }
     }

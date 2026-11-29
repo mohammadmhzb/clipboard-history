@@ -190,9 +190,10 @@ export component AppWindow inherits Window {
     in-out property <bool> last-rtl: false;
     in-out property <string> last-time: "—";
 
-    in-out property <int> max-entries: 200;
-    in-out property <int> retention-days: 0;
-    in-out property <int> max-chars: 100000;
+    // Slint's SpinBox is float typed, so these are floats too; the Rust side rounds them.
+    in-out property <float> max-entries: 200;
+    in-out property <float> retention-days: 0;
+    in-out property <float> max-chars: 100000;
     in-out property <bool> monitoring: true;
     in-out property <bool> private-mode: false;
     in-out property <bool> detect-hints: true;
@@ -219,7 +220,7 @@ export component AppWindow inherits Window {
     callback ask-clear();
     callback cancel-clear();
     callback clear-history();
-    callback save-limits(int, int, int);
+    callback save-limits(float, float, float);
     callback set-monitoring(bool);
     callback set-private-mode(bool);
     callback set-hints(bool);
@@ -239,9 +240,7 @@ export component AppWindow inherits Window {
 
     // Keep the selection inside the list whenever the data changes.
     changed entries => {
-        if (root.selected > root.entries.length - 1) {
-            root.selected = root.entries.length > 0 ? root.entries.length - 1 : 0;
-        }
+        root.selected = Math.min(root.selected, Math.max(root.entries.length - 1, 0));
     }
 
     HorizontalLayout {
@@ -678,11 +677,10 @@ export component AppWindow inherits Window {
                                         y: 6px;
                                         width: parent.width - 20px;
                                         height: parent.height - 12px;
-                                        text: root.excluded-apps;
+                                        text <=> root.excluded-apps;
                                         single-line: true;
                                         font-size: 12px;
                                         color: Palette.text;
-                                        edited(text) => { root.excluded-apps = text; }
                                     }
                                 }
                                 Button {

@@ -20,6 +20,13 @@ pub fn parse_entries(json: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// One entry as returned by `GetEntry`; `null` (or garbage) becomes `None`.
+pub fn parse_entry(json: &str) -> Option<Entry> {
+    serde_json::from_str::<Entry>(json)
+        .ok()
+        .filter(|entry| !entry.id.is_empty())
+}
+
 pub fn parse_stats(json: &str) -> Option<Stats> {
     serde_json::from_str(json).ok()
 }
@@ -94,6 +101,14 @@ mod tests {
         assert_eq!(entries[0].text, "hello");
         assert!(entries[0].pinned);
         assert_eq!(entries[1].id, "e");
+    }
+
+    #[test]
+    fn single_entry_payload_is_parsed() {
+        let entry = parse_entry(r#"{"id":"a","text":"hello","ts":5,"pinned":false}"#).unwrap();
+        assert_eq!(entry.text, "hello");
+        assert!(parse_entry("null").is_none());
+        assert!(parse_entry("not json").is_none());
     }
 
     #[test]

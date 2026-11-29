@@ -49,6 +49,22 @@ Emission rules are unchanged: `Changed` only after a committed mutation (`add`, 
 `crates/cbh-ui` is a pure view. It never opens SQLite, never monitors the clipboard and contains no
 history rule.
 
+### Fixes from independent review
+
+Two separate read-throughs of the uncompiled code found issues that are all addressed in the final
+revision:
+
+1. Slint compile errors: a self-referential `entry: entry` binding in the indexed repeat, the
+   non-existent `Window.close-requested`, `vertical-alignment` used on layouts, and `SpinBox`
+   float↔int two-way bindings.
+2. Behaviour: a background `Changed` refresh replaced search results (it now re-runs the active
+   search), the selection clamp jumped to the oldest row, the excluded-apps field lost its binding
+   after the first keystroke, and `GetShortcut` failed hard when GSettings was unavailable (it now
+   falls back to the default so "use default" always works).
+3. Robustness: the single-instance pid is now prefixed and liveness-checked before `SIGUSR1`;
+   `--probe` exercises `Search`/`GetEntry` as advertised; `api-smoke.sh` now treats a shortcut failure
+   as a failure unless it is the missing schema, and positively applies the current shortcut.
+
 * `ui/app.slint` — window, sidebar navigation, dashboard, history, settings (General / History /
   Privacy / Appearance / Shortcuts), confirmation modal, banners, empty states.
 * `ui/theme.slint` — one palette global; complete light and dark palettes.
@@ -98,7 +114,7 @@ It exists so the client layer can be checked over SSH and in the acceptance scri
 
 | Command | What it proves |
 |---|---|
-| `cargo build --workspace` | the daemon, the core and the Slint application compile (87 Rust tests exist; none have run) |
+| `cargo build --workspace` | the daemon, the core and the Slint application compile (88 Rust tests exist; none have run) |
 | `cargo test --workspace` | core rules, SQLite, migration, status, stats, pending copy, UI settings, shortcut validation, payload parsing, previews/RTL, autostart, single instance |
 | `gjs -m tests/run.js` | the 0.1.x data-loss guarantees still hold |
 | `scripts/api-smoke.sh` | the D-Bus API including both signals, copy requests and new methods |
@@ -124,7 +140,7 @@ It exists so the client layer can be checked over SSH and in the acceptance scri
 | 12 | Super+V popup still works | untouched except the additive copy-request handler; not verified here |
 | 13 | Existing history/pins intact | untouched data path; `verify-phase3.sh` checks that the UI does not modify the database and creates no second one |
 | 14 | Existing tests still pass | Node suites pass here; Rust/gjs suites must run on the target |
-| 15 | New tests cover the functionality | 87 Rust tests + 4 extended script suites written; not executed |
+| 15 | New tests cover the functionality | 88 Rust tests + 4 extended script suites written; not executed |
 | 16 | Launchable from the desktop entry | entry and icon implemented and installed by `install.sh`; not verified |
 
 **Nothing above is claimed as passing.**

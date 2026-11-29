@@ -16,7 +16,7 @@ mod theme;
 slint::include_modules!();
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_channel::Sender;
 use cbh_core::{Entry, ThemePreference, UiSettings};
@@ -77,21 +77,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set_launch_at_login(autostart::is_enabled());
 
     let search_seq = Arc::new(AtomicU64::new(0));
+    // Filled right after `spawn`: the update bridge needs the command channel it returns.
+    let sender_slot: Arc<OnceLock<Sender<Command>>> = Arc::new(OnceLock::new());
     let commands = dbus::spawn({
         let weak = window.as_weak();
         let search_seq = Arc::clone(&search_seq);
+        let slot = Arc::clone(&sender_slot);
         move |update| {
+            let is_snapshot = matches!(&update, Update::Snapshot { .. });
             let weak = weak.clone();
             let search_seq = Arc::clone(&search_seq);
+            let slot = Arc::clone(&slot);
             if let Err(err) = slint::invoke_from_event_loop(move || {
-                if let Some(window) = weak.upgrade() {
-                    apply(&window, update, system_dark, &search_seq);
+                let Some(window) = weak.upgrade() else { return };
+                apply(&window, update, system_dark, &search_seq);
+
+                // A background refresh must not wipe an active search, so re-run it instead.
+                if is_snapshot {
+                    let query = window.get_query().to_string();
+                    if !query.is_empty() {
+                        if let Some(sender) = slot.get() {
+                            let seq = search_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                            window.set_searching(true);
+                            let _ = sender.try_send(Command::Search { seq, query });
+                        }
+                    }
                 }
             }) {
                 eprintln!("cbh-ui: cannot marshal an update onto the UI thread: {err}");
             }
         }
     });
+    let _ = sender_slot.set(commands.clone());
 
     let ui = Ui {
         window: window.as_weak(),
@@ -196,9 +213,9 @@ fn wire(window: &AppWindow, ui: &Ui, system_dark: bool) {
         let ui = ui.clone();
         window.on_save_limits(move |max_entries, retention_days, max_chars| {
             ui.send(Command::SaveLimits {
-                max_entries: i64::from(max_entries),
-                retention_days: i64::from(retention_days),
-                max_chars: i64::from(max_chars),
+                max_entries: round_to_i64(max_entries),
+                retention_days: round_to_i64(retention_days),
+                max_chars: round_to_i64(max_chars),
             });
         });
     }
@@ -349,6 +366,15 @@ fn index_to_theme(index: i32) -> ThemePreference {
     }
 }
 
+/// Slint exposes the spin boxes as floats; the daemon takes integers.
+fn round_to_i64(value: f32) -> i64 {
+    if value.is_finite() {
+        value.round() as i64
+    } else {
+        0
+    }
+}
+
 fn entry_item(entry: &Entry, now: i64) -> EntryItem {
     EntryItem {
         id: SharedString::from(entry.id.clone()),
@@ -359,16 +385,35 @@ fn entry_item(entry: &Entry, now: i64) -> EntryItem {
     }
 }
 
-fn set_entries(window: &AppWindow, entries: &[Entry], now: i64) {
+fn set_history(window: &AppWindow, entries: &[Entry], now: i64) {
     let items: Vec<EntryItem> = entries.iter().map(|entry| entry_item(entry, now)).collect();
     window.set_entries(ModelRc::new(VecModel::from(items)));
+}
 
+fn set_recent(window: &AppWindow, entries: &[Entry], now: i64) {
     let recent: Vec<EntryItem> = entries
         .iter()
         .take(RECENT_ON_DASHBOARD)
         .map(|entry| entry_item(entry, now))
         .collect();
     window.set_recent(ModelRc::new(VecModel::from(recent)));
+
+    match entries.first() {
+        Some(last) => {
+            window.set_last_id(SharedString::from(last.id.clone()));
+            window.set_last_preview(SharedString::from(model::preview(&last.text)));
+            window.set_last_meta(SharedString::from(model::meta_line(last, now)));
+            window.set_last_rtl(model::is_rtl(&last.text));
+            window.set_last_time(SharedString::from(model::relative_time(last.ts, now)));
+        }
+        None => {
+            window.set_last_id(SharedString::from(""));
+            window.set_last_preview(SharedString::from(""));
+            window.set_last_meta(SharedString::from(""));
+            window.set_last_rtl(false);
+            window.set_last_time(SharedString::from("—"));
+        }
+    }
 }
 
 fn apply(window: &AppWindow, update: Update, system_dark: bool, search_seq: &AtomicU64) {
@@ -387,32 +432,21 @@ fn apply(window: &AppWindow, update: Update, system_dark: bool, search_seq: &Ato
             }
         }
         Update::Snapshot { entries, stats, settings, ui } => {
-            set_entries(window, &entries, now);
+            // While the user is searching, the list holds search results; a background refresh must
+            // not replace them with the full history. The worker re-runs the search instead (see
+            // the update bridge in main()).
+            if window.get_query().is_empty() {
+                set_history(window, &entries, now);
+            }
+            set_recent(window, &entries, now);
             window.set_stat_entries(stats.entries as i32);
             window.set_stat_pinned(stats.pinned as i32);
             window.set_stat_recent(stats.recent_entries as i32);
             window.set_stat_chars(stats.total_chars as i32);
 
-            match entries.first() {
-                Some(last) => {
-                    window.set_last_id(SharedString::from(last.id.clone()));
-                    window.set_last_preview(SharedString::from(model::preview(&last.text)));
-                    window.set_last_meta(SharedString::from(model::meta_line(last, now)));
-                    window.set_last_rtl(model::is_rtl(&last.text));
-                    window.set_last_time(SharedString::from(model::relative_time(last.ts, now)));
-                }
-                None => {
-                    window.set_last_id(SharedString::from(""));
-                    window.set_last_preview(SharedString::from(""));
-                    window.set_last_meta(SharedString::from(""));
-                    window.set_last_rtl(false);
-                    window.set_last_time(SharedString::from("—"));
-                }
-            }
-
-            window.set_max_entries(settings.limits.max_entries as i32);
-            window.set_retention_days(settings.limits.retention_days as i32);
-            window.set_max_chars(settings.limits.max_chars as i32);
+            window.set_max_entries(settings.limits.max_entries as f32);
+            window.set_retention_days(settings.limits.retention_days as f32);
+            window.set_max_chars(settings.limits.max_chars as f32);
             window.set_monitoring(settings.monitoring_enabled);
             window.set_private_mode(settings.private_mode);
             window.set_detect_hints(settings.detect_password_hints);
@@ -427,7 +461,7 @@ fn apply(window: &AppWindow, update: Update, system_dark: bool, search_seq: &Ato
         }
         Update::SearchResults { seq, entries } => {
             if seq == search_seq.load(Ordering::SeqCst) {
-                set_entries(window, &entries, now);
+                set_history(window, &entries, now);
                 window.set_selected(0);
                 window.set_searching(false);
             }
@@ -474,7 +508,8 @@ USAGE:
 
 OPTIONS:
     --hidden        Start without showing the window (the desktop entry opens it again)
-    --probe         Headless check: exercise every D-Bus call the window makes and print JSON
+    --probe         Headless check: run the read calls the window uses (Status, Stats, List,
+                    Search, GetEntry, GetSettings, GetUiSettings, GetShortcut) and print JSON
     -h, --help      Show this help
     -V, --version   Show the version
 

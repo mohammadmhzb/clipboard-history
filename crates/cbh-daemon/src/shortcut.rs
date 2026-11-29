@@ -36,11 +36,16 @@ mod platform {
         format!("['{}']", accelerator.replace(['\'', '\\'], ""))
     }
 
-    pub fn read() -> Result<String, String> {
-        let raw = run(&["get", EXTENSION_SCHEMA, SHORTCUT_KEY])?;
-        let values = crate::legacy_settings::parse_string_array(&raw)
-            .ok_or_else(|| "the stored shortcut is not a string array".to_string())?;
-        Ok(values.into_iter().next().unwrap_or_else(|| DEFAULT_SHORTCUT.to_string()))
+    /// Never fails: an unavailable schema or a malformed value falls back to the default, so the
+    /// UI always has something to show and can still offer "use default".
+    pub fn read() -> String {
+        let Ok(raw) = run(&["get", EXTENSION_SCHEMA, SHORTCUT_KEY]) else {
+            return DEFAULT_SHORTCUT.to_string();
+        };
+        let Some(values) = crate::legacy_settings::parse_string_array(&raw) else {
+            return DEFAULT_SHORTCUT.to_string();
+        };
+        values.into_iter().next().unwrap_or_else(|| DEFAULT_SHORTCUT.to_string())
     }
 
     pub fn write(accelerator: &str) -> Result<(), String> {
@@ -96,8 +101,9 @@ mod platform {
 mod platform {
     pub const DEFAULT_SHORTCUT: &str = "<Super>v";
 
-    pub fn read() -> Result<String, String> {
-        Err("changing the GNOME shortcut is only supported on Linux".to_string())
+    /// Non-Unix: report the default instead of failing the call.
+    pub fn read() -> String {
+        DEFAULT_SHORTCUT.to_string()
     }
 
     pub fn write(_accelerator: &str) -> Result<(), String> {

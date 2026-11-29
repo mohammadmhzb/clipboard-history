@@ -116,7 +116,7 @@ scripts/run-ui.sh
 # Or the installed application
 cbh-ui            # window
 cbh-ui --hidden   # start in the background; launching again shows the window
-cbh-ui --probe    # headless check of every D-Bus call the window makes, prints JSON
+cbh-ui --probe    # headless check of the read calls the window makes, prints JSON
 ```
 
 Slint needs the usual desktop development headers on Ubuntu:

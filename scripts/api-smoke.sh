@@ -255,10 +255,21 @@ call UpdateUiSettings '(s)' '["{\"theme\":\"system\"}"]' >/dev/null
 SHORTCUT_OUT="$(call GetShortcut 2>/dev/null)"
 if [ $? -eq 0 ] && [ -n "$SHORTCUT_OUT" ]; then
   expect_contains "GetShortcut() reports a shortcut" "$SHORTCUT_OUT" '"shortcut"'
+  CURRENT_SHORTCUT="$(printf '%s' "$SHORTCUT_OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("shortcut",""))')"
 else
-  skip "GetShortcut() unavailable (the GNOME extension schema is not installed here)"
+  CURRENT_SHORTCUT=""
+  bad "GetShortcut() failed"
 fi
-# Never write the real shortcut from a test; validation happens before any write.
+# Never change the user's shortcut: re-apply the value that is already stored, which exercises the
+# positive path without altering anything.
+if [ -n "$CURRENT_SHORTCUT" ]; then
+  if SET_OUT="$(call SetShortcut '(s)' "[\"$CURRENT_SHORTCUT\"]" 2>/dev/null)"; then
+    expect_contains "SetShortcut() accepts the current shortcut" "$SET_OUT" '"shortcut"'
+  else
+    skip "SetShortcut() unavailable (the GNOME extension schema is not installed here)"
+  fi
+fi
+# Validation happens before any write, so this cannot touch the real setting.
 if call SetShortcut '(s)' '["v"]' >/dev/null 2>&1; then
   bad "SetShortcut() accepted an accelerator without a modifier"
 else

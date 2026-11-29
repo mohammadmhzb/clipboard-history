@@ -200,7 +200,9 @@ requests expire after 60 seconds and are discarded, never replayed much later.
 ```
 
 Computed by SQLite (`COUNT`, `SUM(pinned)`, `SUM(LENGTH(text))`, `MAX(ts)`, plus a 24-hour window), so
-a dashboard never counts history itself and can never disagree with the database.
+a dashboard never counts history itself and can never disagree with the database. `totalChars` counts
+Unicode code points (SQLite `length()`), while `limits.maxChars` is measured in UTF-16 units to match
+the extension's `String.length`; the two differ only for astral characters such as emoji.
 
 ### UiSettings
 

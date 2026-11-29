@@ -24,12 +24,21 @@ pub fn run() -> Result<(), String> {
         let status = proxy.status().await.map_err(|err| err.to_string())?;
         let stats = proxy.stats().await.map_err(|err| err.to_string())?;
         let list = proxy.list(5).await.map_err(|err| err.to_string())?;
+        let search = proxy.search("", 3).await.map_err(|err| err.to_string())?;
         let settings = proxy.get_settings().await.map_err(|err| err.to_string())?;
         let ui = proxy.get_ui_settings().await.map_err(|err| err.to_string())?;
         let shortcut = proxy.get_shortcut().await.ok();
 
         let now = cbh_core::ids::now_ms();
         let entries = ipc::parse_entries(&list);
+        let search_hits = ipc::parse_entries(&search).len();
+        let entry_lookup = match entries.first() {
+            Some(first) => match proxy.get_entry(&first.id).await {
+                Ok(json) => ipc::parse_entry(&json).is_some(),
+                Err(_) => false,
+            },
+            None => false,
+        };
         let recent: Vec<Value> = entries
             .iter()
             .map(|entry| {
@@ -49,6 +58,8 @@ pub fn run() -> Result<(), String> {
             "status": parse_or_null(&status),
             "stats": parse_or_null(&stats),
             "recent": recent,
+            "searchHits": search_hits,
+            "entryLookup": entry_lookup,
             "settings": parse_or_null(&settings),
             "uiSettings": parse_or_null(&ui),
             "shortcut": shortcut.as_deref().and_then(ipc::parse_shortcut),

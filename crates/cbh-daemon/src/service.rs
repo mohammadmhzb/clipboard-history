@@ -400,12 +400,11 @@ impl Service {
         Ok(applied.to_json())
     }
 
-    /// Current GNOME toggle shortcut, read from GSettings.
+    /// Current GNOME toggle shortcut, read from GSettings. Falls back to the default when the
+    /// extension's schema is unavailable, so the UI always has a value to show.
     #[zbus(name = "GetShortcut")]
     async fn GetShortcut(&self) -> fdo::Result<String> {
-        let shortcut = blocking::unblock(shortcut::read)
-            .await
-            .map_err(fdo::Error::Failed)?;
+        let shortcut = blocking::unblock(shortcut::read).await;
         Ok(serde_json::json!({
             "shortcut": shortcut,
             "default": shortcut::DEFAULT_SHORTCUT,
