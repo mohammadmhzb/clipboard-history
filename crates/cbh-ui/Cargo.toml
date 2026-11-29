@@ -1,0 +1,34 @@
+[package]
+name = "cbh-ui"
+description = "Clipboard History desktop application (Slint)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cbh-ui"
+path = "src/main.rs"
+
+[dependencies]
+# Shared types only, with the SQLite layer switched off: this crate cannot open the database, and
+# does not even link it. Everything the UI shows or changes goes through the daemon over D-Bus.
+cbh-core = { path = "../cbh-core", default-features = false }
+slint = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+zbus = "4"
+futures-lite = "2"
+async-io = "2"
+async-channel = "2"
+fs2 = "0.4"
+libc = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
+
+[build-dependencies]
+slint-build = "1"
+
+[dev-dependencies]
+tempfile = "3"

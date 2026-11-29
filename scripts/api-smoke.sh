@@ -104,6 +104,22 @@ STATUS="$(call Status)"
 expect_contains "Status() reports the API version" "$STATUS" '"protocol"'
 expect_contains "Status() reports the database in use" "$STATUS" "$DB"
 
+# Signals must be discoverable, not only emittable.
+if command -v gdbus >/dev/null; then
+  XML="$(gdbus introspect --session --dest org.clipboardhistory.Service \
+    --object-path /org/clipboardhistory/Service --xml 2>/dev/null)"
+  case "$XML" in
+    *'<signal name="Changed"'*) ok "Changed is declared in the introspection data" ;;
+    *) bad "Changed is missing from the introspection data" ;;
+  esac
+  case "$XML" in
+    *'<signal name="CopyRequested"'*) ok "CopyRequested is declared in the introspection data" ;;
+    *) bad "CopyRequested is missing from the introspection data" ;;
+  esac
+else
+  skip "gdbus is not installed; cannot introspect"
+fi
+
 ADD="$(call Add '(sssasas)' '["verify-alpha","evt-1","",[],[]]')"
 expect_contains "Add() stores new text" "$ADD" '"accepted":true'
 
@@ -190,6 +206,63 @@ call UpdateSettings '(s)' '["{\"privateMode\":true}"]' >/dev/null
 PRIVATE="$(call Add '(sssasas)' '["while-private","evt-7","",[],[]]')"
 expect_contains "Private mode blocks Add() in the daemon" "$PRIVATE" '"reason":"private"'
 call UpdateSettings '(s)' '["{\"privateMode\":false}"]' >/dev/null
+
+# --- Desktop application surface: entry lookup, stats, copy requests, UI settings -----------
+ENTRY_ID="$(call List '(u)' '[500]' | entry_id keep-me)"
+GET="$(call GetEntry '(s)' "[\"$ENTRY_ID\"]")"
+expect_contains "GetEntry() returns the stored text" "$GET" 'keep-me'
+expect_eq "GetEntry() returns null for a missing entry" "$(call GetEntry '(s)' '["nope"]')" "null"
+
+STATS="$(call Stats)"
+expect_contains "Stats() counts the entries" "$STATS" '"entries":1'
+expect_contains "Stats() counts pinned entries" "$STATS" '"pinned":1'
+expect_contains "Stats() counts the last 24 hours" "$STATS" '"recentEntries":1'
+expect_contains "Stats() sums stored characters" "$STATS" '"totalChars":7'
+
+python3 "$HERE/dbus-call.py" --watch-signal CopyRequested 5000 > "$TMP/copy-signal.out" 2>&1 &
+COPY_WATCH=$!
+for _ in $(seq 1 60); do
+  if grep -q '^ready' "$TMP/copy-signal.out" 2>/dev/null; then break; fi
+  sleep 0.05
+done
+COPY="$(call RequestCopy '(s)' "[\"$ENTRY_ID\"]")"
+expect_eq "RequestCopy() accepts an existing entry" "$COPY" "true"
+wait "$COPY_WATCH"
+if [ $? -eq 0 ] && grep -q 'signal CopyRequested' "$TMP/copy-signal.out"; then
+  ok "CopyRequested is emitted for a copy request"
+else
+  bad "no CopyRequested signal was received"
+fi
+expect_eq "TakePendingCopy() returns the requested id" "$(call TakePendingCopy)" "$ENTRY_ID"
+expect_eq "TakePendingCopy() clears the request" "$(call TakePendingCopy)" ""
+expect_eq "RequestCopy() rejects a missing entry" "$(call RequestCopy '(s)' '["nope"]')" "false"
+
+UI_DEFAULTS="$(call GetUiSettings)"
+expect_contains "GetUiSettings() reports defaults" "$UI_DEFAULTS" '"theme":"system"'
+UI_APPLIED="$(call UpdateUiSettings '(s)' '["{\"theme\":\"dark\",\"closeAction\":\"hide\"}"]')"
+expect_contains "UpdateUiSettings() stores the theme" "$UI_APPLIED" '"theme":"dark"'
+expect_eq "GetUiSettings() reads back the close action" \
+  "$(call GetUiSettings | python3 -c 'import json,sys; print(json.load(sys.stdin)["closeAction"])')" \
+  "hide"
+if call UpdateUiSettings '(s)' '["{\"theme\":\"neon\"}"]' >/dev/null 2>&1; then
+  bad "UpdateUiSettings() accepted an invalid enum value"
+else
+  ok "UpdateUiSettings() rejects invalid values"
+fi
+call UpdateUiSettings '(s)' '["{\"theme\":\"system\"}"]' >/dev/null
+
+SHORTCUT_OUT="$(call GetShortcut 2>/dev/null)"
+if [ $? -eq 0 ] && [ -n "$SHORTCUT_OUT" ]; then
+  expect_contains "GetShortcut() reports a shortcut" "$SHORTCUT_OUT" '"shortcut"'
+else
+  skip "GetShortcut() unavailable (the GNOME extension schema is not installed here)"
+fi
+# Never write the real shortcut from a test; validation happens before any write.
+if call SetShortcut '(s)' '["v"]' >/dev/null 2>&1; then
+  bad "SetShortcut() accepted an accelerator without a modifier"
+else
+  ok "SetShortcut() rejects invalid accelerators"
+fi
 
 # Migration: valid records are imported, damaged ones are skipped, the file is never rewritten.
 stop

@@ -15,8 +15,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use cbh_core::status::read_snapshot;
-use cbh_core::{migration, AddRequest, Entry, Settings, Store, PROTOCOL_VERSION};
+use cbh_core::{migration, AddRequest, Entry, Settings, Store, UiSettings, PROTOCOL_VERSION};
 use zbus::fdo;
+
+use crate::shortcut;
 
 pub const SERVICE_NAME: &str = "org.clipboardhistory.Service";
 pub const SERVICE_PATH: &str = "/org/clipboardhistory/Service";
@@ -71,6 +73,23 @@ impl Service {
             .await
         {
             eprintln!("cbh-daemon: could not emit Changed({reason}): {err}");
+        }
+    }
+
+    /// Tells the shell to put an entry on the clipboard. Best effort for the same reason.
+    async fn emit_copy_requested(&self, entry_id: &str) {
+        if let Err(err) = self
+            .connection
+            .emit_signal(
+                None::<&str>,
+                SERVICE_PATH,
+                SERVICE_INTERFACE,
+                "CopyRequested",
+                &(entry_id,),
+            )
+            .await
+        {
+            eprintln!("cbh-daemon: could not emit CopyRequested: {err}");
         }
     }
 }
@@ -164,6 +183,17 @@ fn status_name(status: &migration::MigrationStatus) -> &'static str {
 #[allow(non_snake_case)]
 #[zbus::interface(name = "org.clipboardhistory.Service")]
 impl Service {
+    /// Signals are declared here so they appear in D-Bus introspection. They are emitted through
+    /// `Connection::emit_signal` (see `emit_changed`), which keeps the emission path simple; the
+    /// declared functions themselves are never called.
+    #[allow(dead_code)]
+    #[zbus(signal)]
+    async fn Changed(emitter: &zbus::SignalEmitter<'_>, reason: &str) -> zbus::Result<()>;
+
+    #[allow(dead_code)]
+    #[zbus(signal)]
+    async fn CopyRequested(emitter: &zbus::SignalEmitter<'_>, entry_id: &str) -> zbus::Result<()>;
+
     /// Availability probe. Cheap enough to call on every reconnect.
     #[zbus(name = "Ping")]
     async fn Ping(&self) -> fdo::Result<String> {
@@ -302,6 +332,106 @@ impl Service {
             "summary": report.summary(),
         }))
         .map_err(|err| fdo::Error::Failed(err.to_string()))
+    }
+
+    /// One entry as JSON, or `null`. Used by desktop clients that hold an id.
+    #[zbus(name = "GetEntry")]
+    async fn GetEntry(&self, id: String) -> fdo::Result<String> {
+        let entry = self.with_store(move |store| store.get_entry(&id)).await?;
+        serde_json::to_string(&entry).map_err(|err| fdo::Error::Failed(err.to_string()))
+    }
+
+    /// Aggregate numbers for a dashboard. Computed by SQLite so clients never count history.
+    #[zbus(name = "Stats")]
+    async fn Stats(&self) -> fdo::Result<String> {
+        let now = cbh_core::ids::now_ms();
+        let stats = self.with_store(move |store| store.stats(now)).await?;
+        serde_json::to_string(&stats).map_err(|err| fdo::Error::Failed(err.to_string()))
+    }
+
+    /// Asks the shell to put an entry back on the clipboard. The daemon never touches the clipboard
+    /// itself: it records the request, emits `CopyRequested`, and the GNOME extension performs the
+    /// copy. Returns false when the entry no longer exists.
+    #[zbus(name = "RequestCopy")]
+    async fn RequestCopy(&self, id: String) -> fdo::Result<bool> {
+        let now = cbh_core::ids::now_ms();
+        let lookup = id.clone();
+        let exists = self
+            .with_store(move |store| store.get_entry(&lookup))
+            .await?
+            .is_some();
+        if !exists {
+            return Ok(false);
+        }
+        let target = id.clone();
+        self.with_store(move |store| store.set_pending_copy(&target, now))
+            .await?;
+        self.emit_copy_requested(&id).await;
+        Ok(true)
+    }
+
+    /// Returns and clears the pending copy request. Empty string means "nothing pending".
+    #[zbus(name = "TakePendingCopy")]
+    async fn TakePendingCopy(&self) -> fdo::Result<String> {
+        let now = cbh_core::ids::now_ms();
+        let pending = self
+            .with_store(move |store| {
+                store.take_pending_copy(now, cbh_core::store::PENDING_COPY_TTL_MS)
+            })
+            .await?;
+        Ok(pending.unwrap_or_default())
+    }
+
+    #[zbus(name = "GetUiSettings")]
+    async fn GetUiSettings(&self) -> fdo::Result<String> {
+        let settings = self.with_store(|store| store.ui_settings()).await?;
+        Ok(settings.to_json())
+    }
+
+    /// Desktop-application preferences (theme, close behaviour, ...). Kept separate from the core
+    /// settings so the extension's setting pushes cannot overwrite them.
+    #[zbus(name = "UpdateUiSettings")]
+    async fn UpdateUiSettings(&self, settings: String) -> fdo::Result<String> {
+        let parsed: UiSettings = serde_json::from_str(&settings)
+            .map_err(|err| fdo::Error::InvalidArgs(format!("ui settings: {err}")))?;
+        let applied = self
+            .with_store(move |store| store.set_ui_settings(&parsed))
+            .await?;
+        Ok(applied.to_json())
+    }
+
+    /// Current GNOME toggle shortcut, read from GSettings.
+    #[zbus(name = "GetShortcut")]
+    async fn GetShortcut(&self) -> fdo::Result<String> {
+        let shortcut = blocking::unblock(shortcut::read)
+            .await
+            .map_err(fdo::Error::Failed)?;
+        Ok(serde_json::json!({
+            "shortcut": shortcut,
+            "default": shortcut::DEFAULT_SHORTCUT,
+        })
+        .to_string())
+    }
+
+    /// Validates, checks conflicts and writes the GNOME toggle shortcut.
+    #[zbus(name = "SetShortcut")]
+    async fn SetShortcut(&self, shortcut: String) -> fdo::Result<String> {
+        let normalized = cbh_core::shortcut::normalize_accelerator(&shortcut)
+            .map_err(fdo::Error::InvalidArgs)?;
+        let applied = blocking::unblock(move || {
+            let conflicts = shortcut::conflicts(&normalized)?;
+            if !conflicts.is_empty() {
+                return Err(format!(
+                    "already used by GNOME: {}; choose another shortcut",
+                    conflicts.join(", ")
+                ));
+            }
+            shortcut::write(&normalized)?;
+            Ok::<String, String>(normalized)
+        })
+        .await
+        .map_err(fdo::Error::Failed)?;
+        Ok(serde_json::json!({ "shortcut": applied }).to_string())
     }
 }
 

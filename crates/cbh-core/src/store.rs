@@ -24,8 +24,10 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::ids::{is_usable_id, new_entry_id, now_ms};
-use crate::model::{AddRequest, AddResult, CaptureReason, Entry, Limits, Settings};
+use crate::model::{AddRequest, AddResult, CaptureReason, Entry, Limits, Settings, Stats};
 use crate::policy::{self, CaptureDecision};
+use crate::ui::UiSettings;
+use serde::{Deserialize, Serialize};
 
 pub const SCHEMA_VERSION: i64 = 1;
 
@@ -36,6 +38,13 @@ pub const SEEN_EVENT_TTL_MS: i64 = 3_600_000;
 /// Default page of entries returned when a caller asks for "everything".
 pub const DEFAULT_LIST_LIMIT: u32 = 500;
 pub const MAX_LIST_LIMIT: u32 = 10_000;
+
+/// A copy requested by a desktop client and not yet consumed by the shell.
+pub const PENDING_COPY_KEY: &str = "pending_copy";
+/// Preferences of the desktop application (theme, close behaviour, ...).
+pub const UI_SETTINGS_KEY: &str = "ui_settings";
+/// How long a pending copy request stays valid, so a stale request can never fire much later.
+pub const PENDING_COPY_TTL_MS: i64 = 60_000;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -459,6 +468,72 @@ impl Store {
         Ok(row)
     }
 
+    /// One entry by id, or `None`. Used by clients that hold an id and need the text.
+    pub fn get_entry(&self, id: &str) -> Result<Option<Entry>> {
+        let sql = format!("SELECT {ENTRY_COLUMNS} FROM entries WHERE id = ?1");
+        Ok(self.conn.query_row(&sql, params![id], row_to_entry).optional()?)
+    }
+
+    /// Aggregate numbers for the dashboard, computed by SQLite so a client never counts history
+    /// itself (and can never disagree with the database).
+    pub fn stats(&self, now: i64) -> Result<Stats> {
+        let (entries, pinned, total_chars, last_ts): (i64, i64, i64, Option<i64>) =
+            self.conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(pinned), 0), COALESCE(SUM(LENGTH(text)), 0), MAX(ts) \
+                 FROM entries",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+        let recent_entries: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM entries WHERE ts >= ?1",
+            params![now.saturating_sub(86_400_000)],
+            |row| row.get(0),
+        )?;
+        Ok(Stats { entries, pinned, recent_entries, total_chars, last_ts, generated_at: now })
+    }
+
+    // ---- desktop-application state ---------------------------------------------------------
+
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    /// Remembers a copy request for the shell to pick up. Idempotent: the newest request wins.
+    pub fn set_pending_copy(&mut self, entry_id: &str, now: i64) -> Result<()> {
+        let payload = serde_json::to_string(&PendingCopy { id: entry_id.to_string(), ts: now })?;
+        self.set_meta(PENDING_COPY_KEY, &payload)
+    }
+
+    /// Returns and clears a pending copy request. Expired or malformed requests become `None`.
+    pub fn take_pending_copy(&mut self, now: i64, ttl_ms: i64) -> Result<Option<String>> {
+        let Some(raw) = self.meta(PENDING_COPY_KEY)? else {
+            return Ok(None);
+        };
+        self.delete_meta(PENDING_COPY_KEY)?;
+        let Ok(payload) = serde_json::from_str::<PendingCopy>(&raw) else {
+            return Ok(None);
+        };
+        if now.saturating_sub(payload.ts) > ttl_ms {
+            return Ok(None);
+        }
+        Ok(Some(payload.id))
+    }
+
+    pub fn ui_settings(&self) -> Result<UiSettings> {
+        let raw = self.meta(UI_SETTINGS_KEY)?;
+        Ok(raw
+            .and_then(|json| serde_json::from_str::<UiSettings>(&json).ok())
+            .unwrap_or_default())
+    }
+
+    /// Stores desktop-application preferences and returns what was written.
+    pub fn set_ui_settings(&mut self, settings: &UiSettings) -> Result<UiSettings> {
+        self.set_meta(UI_SETTINGS_KEY, &settings.to_json())?;
+        Ok(settings.clone())
+    }
+
     // ---- migration -------------------------------------------------------------------------
 
     /// Imports entries without touching existing rows. IDs, timestamps, pin state and insertion
@@ -519,6 +594,13 @@ impl Store {
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
     }
+}
+
+/// Shape stored in `meta.pending_copy`. Kept private: clients use the methods above.
+#[derive(Debug, Serialize, Deserialize)]
+struct PendingCopy {
+    id: String,
+    ts: i64,
 }
 
 fn normalize_limit(limit: u32) -> i64 {
@@ -973,5 +1055,96 @@ mod tests {
         }
         assert_eq!(store.list(0).unwrap().len(), 3);
         assert_eq!(store.list(2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn stats_count_entries_pins_and_the_last_day() {
+        let (mut store, clock) = store_with_clock(200, 0);
+        let first = store.add(&request("one")).unwrap().entry_id.unwrap();
+        assert!(store.set_pinned(&first, true).unwrap());
+        tick(&clock, 10);
+        store.add(&request("two")).unwrap();
+
+        let now = clock.load(Ordering::SeqCst);
+        let stats = store.stats(now).unwrap();
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.pinned, 1);
+        assert_eq!(stats.recent_entries, 2);
+        assert_eq!(stats.total_chars, 6);
+        assert_eq!(stats.last_ts, Some(now));
+        assert_eq!(stats.generated_at, now);
+
+        tick(&clock, 2 * 86_400_000);
+        store.add(&request("three")).unwrap();
+        let later = clock.load(Ordering::SeqCst);
+        let stats = store.stats(later).unwrap();
+        assert_eq!(stats.entries, 3);
+        assert_eq!(stats.recent_entries, 1, "only the newest is within 24h");
+    }
+
+    #[test]
+    fn stats_of_an_empty_history_are_zero_not_null() {
+        let (store, clock) = store_with_clock(200, 0);
+        let stats = store.stats(clock.load(Ordering::SeqCst)).unwrap();
+        assert_eq!((stats.entries, stats.pinned, stats.recent_entries, stats.total_chars), (0, 0, 0, 0));
+        assert_eq!(stats.last_ts, None);
+    }
+
+    #[test]
+    fn get_entry_returns_the_text_or_none() {
+        let (mut store, _clock) = store_with_clock(200, 0);
+        let id = store.add(&request("hello")).unwrap().entry_id.unwrap();
+        let entry = store.get_entry(&id).unwrap().expect("entry");
+        assert_eq!(entry.text, "hello");
+        assert_eq!(entry.id, id);
+        assert!(store.get_entry("missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_pending_copy_request_is_returned_once() {
+        let (mut store, clock) = store_with_clock(200, 0);
+        let now = clock.load(Ordering::SeqCst);
+        store.set_pending_copy("entry-1", now).unwrap();
+
+        assert_eq!(
+            store.take_pending_copy(now, PENDING_COPY_TTL_MS).unwrap(),
+            Some("entry-1".to_string())
+        );
+        assert_eq!(store.take_pending_copy(now, PENDING_COPY_TTL_MS).unwrap(), None);
+    }
+
+    #[test]
+    fn an_expired_or_broken_pending_copy_is_discarded() {
+        let (mut store, clock) = store_with_clock(200, 0);
+        let now = clock.load(Ordering::SeqCst);
+        store.set_pending_copy("old", now).unwrap();
+        assert_eq!(
+            store.take_pending_copy(now + PENDING_COPY_TTL_MS + 1, PENDING_COPY_TTL_MS).unwrap(),
+            None
+        );
+
+        store.set_meta(PENDING_COPY_KEY, "{not json").unwrap();
+        assert_eq!(store.take_pending_copy(now, PENDING_COPY_TTL_MS).unwrap(), None);
+        assert_eq!(store.meta(PENDING_COPY_KEY).unwrap(), None, "the bad value is cleared");
+    }
+
+    #[test]
+    fn ui_settings_roundtrip_and_fall_back_to_defaults() {
+        let (mut store, _clock) = store_with_clock(200, 0);
+        use crate::ui::{CloseAction, ThemePreference, UiSettings};
+
+        assert_eq!(store.ui_settings().unwrap(), UiSettings::default());
+
+        let wanted = UiSettings {
+            theme: ThemePreference::Dark,
+            close_action: CloseAction::Hide,
+            start_hidden: true,
+            launch_at_login: true,
+        };
+        assert_eq!(store.set_ui_settings(&wanted).unwrap(), wanted);
+        assert_eq!(store.ui_settings().unwrap(), wanted);
+
+        store.set_meta(UI_SETTINGS_KEY, "{broken").unwrap();
+        assert_eq!(store.ui_settings().unwrap(), UiSettings::default());
     }
 }

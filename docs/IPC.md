@@ -51,6 +51,14 @@ All methods are asynchronous from the shell's point of view; none of them is cal
 | `Status` | `()` | `s` — [Status](#status) |
 | `Flush` | `()` | `b` — WAL checkpointed |
 | `ImportLegacy` | `(s path)` | `s` — [import report](#import-report) |
+| `GetEntry` | `(s id)` | `s` — one [Entry](#entry), or `null` |
+| `Stats` | `()` | `s` — [Stats](#stats) |
+| `RequestCopy` | `(s id)` | `b` — false when the entry no longer exists |
+| `TakePendingCopy` | `()` | `s` — the pending entry id, or `""` |
+| `GetUiSettings` | `()` | `s` — [UiSettings](#uisettings) |
+| `UpdateUiSettings` | `(s ui_settings_json)` | `s` — the applied UiSettings |
+| `GetShortcut` | `()` | `s` — `{"shortcut": "...", "default": "..."}` |
+| `SetShortcut` | `(s accelerator)` | `s` — `{"shortcut": "..."}` after validation and write |
 
 Errors use `org.freedesktop.DBus.Error.*`. Invalid arguments raise `InvalidArgs`, unknown IDs raise
 `UnknownObject`, storage failures raise `Failed` with a message. The extension treats only transport
@@ -155,11 +163,64 @@ The command-line form is different on purpose: it must never touch user data.
 | Signal | Payload | Emitted when |
 |---|---|---|
 | `Changed` | `(s reason)` | a call actually altered history: `add`, `pin`, `delete`, `clear`, `settings` (limits may prune), `import` |
+| `CopyRequested` | `(s entry_id)` | a desktop client called `RequestCopy`; the shell should put that entry on the clipboard |
 
-`Changed` is advisory: it is emitted best-effort after the mutation committed, never for a rejected
-or duplicate `Add`, and clients must not depend on exact delivery (a missed signal only costs a
-refresh). The extension subscribes and refreshes its mirror on it, which also covers writes made by
-another client — for example a future Slint window.
+Both signals are **declared in the interface**, so they appear in `gdbus introspect --xml` as
+`<signal name="Changed">` and `<signal name="CopyRequested">`. Declaration and emission are separate
+in the implementation: the interface declares the metadata, `Connection::emit_signal` performs the
+emission after the transaction commits. (Earlier revisions emitted `Changed` without declaring it,
+which is why introspection did not list it.)
+
+`Changed` is advisory: never emitted for a rejected or duplicate `Add`, best effort, and a missed
+signal only costs a refresh. The extension and the desktop application both subscribe to it and
+refresh, which also covers writes made by another client.
+
+## Copy requests (desktop application → shell)
+
+A normal Wayland client cannot reliably take clipboard ownership for another application, and the
+architecture keeps clipboard handling in the shell. Copying from the desktop application therefore
+works as a request:
+
+1. The UI calls `RequestCopy(id)`.
+2. The daemon verifies the entry, stores `meta.pending_copy = {id, ts}`, emits `CopyRequested(id)`
+   and answers `true`.
+3. The GNOME extension receives the signal, calls `TakePendingCopy()` (atomic read-and-clear, 60 s
+   validity), then `GetEntry(id)` and writes the text with `St.Clipboard`.
+4. The resulting owner change is captured like any copy, which bumps the entry to the top.
+
+If the extension was restarting, it calls `TakePendingCopy()` once when it reconnects, so the request
+is not lost. If the extension is disabled or not installed, `RequestCopy` still succeeds (the daemon
+cannot know), and the application tells the user that the GNOME extension performs the copy. Stale
+requests expire after 60 seconds and are discarded, never replayed much later.
+
+### Stats
+
+```json
+{"entries":3,"pinned":1,"recentEntries":2,"totalChars":128,"lastTs":1700000000000,"generatedAt":1700000009999}
+```
+
+Computed by SQLite (`COUNT`, `SUM(pinned)`, `SUM(LENGTH(text))`, `MAX(ts)`, plus a 24-hour window), so
+a dashboard never counts history itself and can never disagree with the database.
+
+### UiSettings
+
+```json
+{"theme":"system","closeAction":"quit","startHidden":false,"launchAtLogin":false}
+```
+
+Desktop-application preferences, stored by the daemon in its `meta` table under a **separate key**
+from the core settings, so the extension's setting pushes cannot overwrite them. `theme` is
+`system|light|dark`, `closeAction` is `quit|hide`. Unknown enum values are rejected with
+`InvalidArgs` instead of being silently defaulted.
+
+### Shortcut
+
+`GetShortcut`/`SetShortcut` read and write the extension's GSettings key
+`org.gnome.shell.extensions.clipboard-history-manager toggle-shortcut` through `gsettings`, which is
+the existing preference mechanism the extension already watches. `SetShortcut` validates the
+accelerator in `cbh-core` (`<Super>v`, `<Control><Alt>t`, …), rejects shortcuts that GNOME already
+uses, and only then writes. On non-Unix builds both methods return a "not supported" error.
+
 
 ## Concurrency and blocking work
 

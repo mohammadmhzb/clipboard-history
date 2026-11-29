@@ -192,6 +192,25 @@ pub struct Status {
     pub started_at_ms: i64,
 }
 
+/// Answer to `Stats()`: aggregate numbers for the dashboard, computed by SQLite.
+///
+/// The desktop application must not count or aggregate history itself, so every number the
+/// dashboard shows comes from here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub entries: i64,
+    pub pinned: i64,
+    /// Entries copied in the last 24 hours.
+    pub recent_entries: i64,
+    /// Total characters stored (not bytes).
+    pub total_chars: i64,
+    /// Timestamp of the newest entry, if any.
+    pub last_ts: Option<i64>,
+    /// When these numbers were computed.
+    pub generated_at: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

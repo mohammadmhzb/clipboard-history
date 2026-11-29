@@ -11,6 +11,7 @@
 mod legacy_settings;
 mod paths;
 mod service;
+mod shortcut;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

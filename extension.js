@@ -49,6 +49,7 @@ export default class ClipboardHistoryExtension extends Extension {
         this._service = new ClipboardService({
             onEntries: entries => this._onEntries(entries),
             onState: state => this._onServiceState(state),
+            onCopyRequested: text => this._copyToClipboard(text),
         });
 
         for (const key of DAEMON_SETTINGS) {
@@ -158,6 +159,17 @@ export default class ClipboardHistoryExtension extends Extension {
         // The mirror may be stale after a long time; ask for a fresh page and the service state.
         void this._service.status();
         void this._service.refresh();
+    }
+
+    /**
+     * A desktop client (the Slint application) asked for an entry to be put on the clipboard.
+     * The shell performs the write because it is the reliable path on Wayland; the resulting
+     * owner-changed event bumps the entry to the top, exactly like the popup's own restore.
+     */
+    _copyToClipboard(text) {
+        if (typeof text !== 'string' || text === '') return;
+        St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, text);
+        console.log(`clipboard-history: copied ${text.length} chars for a desktop client`);
     }
 
     /**

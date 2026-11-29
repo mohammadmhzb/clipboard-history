@@ -6,12 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["sqlite"]
+# The desktop application depends on this crate for shared types only, with this feature off: it
+# then cannot construct a store, run a query or even link SQLite.
+sqlite = ["dep:rusqlite", "dep:sha2"]
+
 [dependencies]
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.31", features = ["bundled"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-sha2 = "0.10"
+sha2 = { version = "0.10", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,6 +1,7 @@
 /// Everything that can go wrong in the core. The daemon maps these onto D-Bus errors.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[cfg(feature = "sqlite")]
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 

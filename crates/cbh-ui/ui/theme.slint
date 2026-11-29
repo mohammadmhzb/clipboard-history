@@ -1,0 +1,22 @@
+// Colour palette for the desktop application. One global keeps light and dark consistent across
+// every page: components never hard-code colours.
+
+export global Palette {
+    in-out property <bool> dark: false;
+
+    out property <color> window: dark ? #17181b : #f4f5f7;
+    out property <color> sidebar: dark ? #1e1f23 : #ffffff;
+    out property <color> panel: dark ? #232428 : #ffffff;
+    out property <color> panel-alt: dark ? #2b2c31 : #eef0f4;
+    out property <color> border: dark ? #35363c : #e1e3e8;
+    out property <color> text: dark ? #f2f3f5 : #1b1c20;
+    out property <color> muted: dark ? #a3a6ae : #61656d;
+    out property <color> accent: dark ? #62a0ea : #1c71d8;
+    out property <color> accent-soft: dark ? #2b4160 : #dce9fb;
+    out property <color> on-accent: dark ? #10141a : #ffffff;
+    out property <color> danger: dark ? #f28b82 : #c01c28;
+    out property <color> success: dark ? #7ad9a0 : #1a7f37;
+    out property <color> warning-bg: dark ? #3d3212 : #fff4d6;
+    out property <color> warning-text: dark ? #f2c94c : #7a5200;
+    out property <color> overlay: dark ? #00000099 : #00000059;
+}

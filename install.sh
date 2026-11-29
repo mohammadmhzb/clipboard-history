@@ -13,6 +13,8 @@ BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 DBUS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/$UUID"
+APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 EXTENSION_ONLY=0
 
 case "${1:-}" in
@@ -42,16 +44,25 @@ MSG
     exit 1
   fi
 
-  echo "Building cbh-daemon (release)…"
-  cargo build --release --manifest-path "$SRC/Cargo.toml" -p cbh-daemon
-  [ -x "$SRC/target/release/cbh-daemon" ] || { echo "Build finished but the binary is missing"; exit 1; }
+  echo "Building the background service and the desktop application…"
+  cargo build --release --workspace
+  [ -x "$SRC/target/release/cbh-daemon" ] || { echo "Build finished but cbh-daemon is missing"; exit 1; }
+  [ -x "$SRC/target/release/cbh-ui" ] || { echo "Build finished but cbh-ui is missing"; exit 1; }
 
   install -Dm755 "$SRC/target/release/cbh-daemon" "$BIN_DIR/cbh-daemon"
-  mkdir -p "$UNIT_DIR" "$DBUS_DIR"
+  install -Dm755 "$SRC/target/release/cbh-ui" "$BIN_DIR/cbh-ui"
+  mkdir -p "$UNIT_DIR" "$DBUS_DIR" "$APPS_DIR" "$ICON_DIR"
   sed "s|@BIN@|$BIN_DIR/cbh-daemon|g" "$SRC/data/clipboard-history.service" \
     > "$UNIT_DIR/clipboard-history.service"
   sed "s|@BIN@|$BIN_DIR/cbh-daemon|g" "$SRC/data/org.clipboardhistory.Service.service" \
     > "$DBUS_DIR/org.clipboardhistory.Service.service"
+
+  # Desktop entry and icon for the Slint application (user-level only).
+  sed "s|@BIN@|$BIN_DIR/cbh-ui|g" "$SRC/data/cbh-ui.desktop" > "$APPS_DIR/cbh-ui.desktop"
+  install -Dm644 "$SRC/data/icons/cbh-ui.svg" "$ICON_DIR/cbh-ui.svg"
+  command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" 2>/dev/null || true
+  command -v gtk-update-icon-cache >/dev/null && \
+    gtk-update-icon-cache -f -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
 
   if command -v systemctl >/dev/null; then
     systemctl --user daemon-reload || true
@@ -88,12 +99,15 @@ fi
 cat <<MSG
 
 Installed:
-  service    $BIN_DIR/cbh-daemon   (systemd user unit: clipboard-history.service)
-  extension  $DEST
-  data       $DATA_DIR   (history.sqlite3; history.json is kept untouched)
+  service     $BIN_DIR/cbh-daemon   (systemd user unit: clipboard-history.service)
+  desktop app $BIN_DIR/cbh-ui       (menu entry: Clipboard History)
+  extension   $DEST
+  data        $DATA_DIR   (history.sqlite3; history.json is kept untouched)
 
+Launch the desktop application from your applications menu, or run: cbh-ui
 On Wayland GNOME Shell cannot restart in place: LOG OUT and log back in, then run:
     gnome-extensions enable $UUID
 Settings:  gnome-extensions prefs $UUID
-Verify:    scripts/verify-phase2.sh
+Verify:    scripts/verify-phase2.sh   (service, extension, signals)
+           scripts/verify-phase3.sh   (desktop application)
 MSG

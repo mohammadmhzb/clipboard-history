@@ -10,6 +10,7 @@ import {
     nextEventId,
     parseAddResult,
     parseEntries,
+    parseEntry,
     parseSettings,
     parseStatus,
     settingsFromGs,
@@ -34,6 +35,15 @@ test('parseEntries keeps valid records and drops everything else', () => {
     assert.deepEqual(parseEntries('not json'), []);
     assert.deepEqual(parseEntries('{"not":"a list"}'), []);
     assert.deepEqual(parseEntries(undefined), []);
+});
+
+test('parseEntry reads a single entry and rejects null', () => {
+    const entry = parseEntry('{"id":"a","text":"hello","ts":1,"pinned":true}');
+    assert.deepEqual(entry, {id: 'a', text: 'hello', ts: 1, pinned: true, sourceApp: null});
+    assert.equal(parseEntry('null'), null);
+    assert.equal(parseEntry('{"id":"","text":"x","ts":1}'), null);
+    assert.equal(parseEntry('{"id":"a","text":"","ts":1}'), null);
+    assert.equal(parseEntry('not json'), null);
 });
 
 test('parseAddResult understands accepted, rejected and malformed answers', () => {

@@ -112,7 +112,7 @@ pub fn parse_bool(raw: &str) -> Option<bool> {
 }
 
 /// Parses a GVariant `as` value such as `['a', 'b']` or `@as []` or `[]`.
-pub fn parse_string_array(raw: &str) -> Option<Vec<String>> {
+pub(crate) fn parse_string_array(raw: &str) -> Option<Vec<String>> {
     let raw = raw.trim();
     let open = raw.find('[')?;
     let close = raw.rfind(']')?;

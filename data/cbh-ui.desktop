@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Clipboard History
+GenericName=Clipboard Manager
+Comment=Browse, search, pin and copy your clipboard history
+Exec=@BIN@
+Icon=cbh-ui
+Terminal=false
+Categories=Utility;
+Keywords=clipboard;history;paste;copy;
+StartupNotify=true
+StartupWMClass=cbh-ui

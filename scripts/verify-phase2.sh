@@ -109,6 +109,10 @@ if command -v python3 >/dev/null; then
         *'<signal name="Changed"'*) ok "the service publishes the Changed signal" ;;
         *) bad "the Changed signal is missing from the interface" ;;
       esac
+      case "$XML" in
+        *'<signal name="CopyRequested"'*) ok "the service publishes the CopyRequested signal" ;;
+        *) bad "the CopyRequested signal is missing from the interface" ;;
+      esac
     fi
   else
     skip "the service is not reachable on the session bus (log out/in after installing)"

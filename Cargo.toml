@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/cbh-core", "crates/cbh-daemon"]
+members = ["crates/cbh-core", "crates/cbh-daemon", "crates/cbh-ui"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.77"
 license = "MIT"
