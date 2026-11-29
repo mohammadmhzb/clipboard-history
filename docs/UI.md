@@ -62,8 +62,9 @@ Up/Down/PageUp/PageDown move the selection, Enter copies, Space pins, Delete rem
 the search. Empty states differ for "nothing copied yet" and "no matches".
 
 ### Settings
-* **General** — monitoring status (read from the daemon), close behaviour (quit or hide), start
-  hidden, launch at login.
+* **General** — monitoring status (read from the daemon), "Hide window" (keeps the process alive),
+  start hidden, launch at login. Closing the window quits: Slint 1.x has no close-event hook, so
+  background operation is explicit rather than automatic.
 * **History** — maximum entries, retention days, maximum characters (validated and clamped by the
   daemon; pinned entries never count).
 * **Privacy** — record clipboard, private mode, password-manager hints, excluded applications.
@@ -84,7 +85,8 @@ Core settings are the daemon's `Settings`; the application preferences are the d
 | Application restarted | Fresh load from the daemon; nothing is cached on disk by the UI |
 | Application closed | Daemon and GNOME extension keep running; Super+V keeps working |
 | Second launch | Detected by a lock file; the running instance gets `SIGUSR1` and shows its window |
-| Window closed with "hide" | Process stays alive; launching again shows the window |
+| Window closed | The application quits; the daemon and GNOME extension keep running |
+| "Hide window" | Process stays alive; launching again shows the window |
 
 ## Copying
 
@@ -138,8 +140,8 @@ visual behaviour.
 
 ## Known limitations
 
-* No tray icon. "Hide" keeps the process alive but only a second launch (or the desktop entry) brings
-  the window back; "quit" is the default.
+* No tray icon and no close interception. "Hide window" keeps the process alive, but a second launch
+  (or the desktop entry) is what brings the window back; closing the window quits.
 * No full RTL layout and no Persian translation yet (content direction only).
 * Search is server-side; there is no filter for "pinned only" or date ranges yet.
 * The history page renders up to 500 entries (`List` limit); search still covers the whole history.

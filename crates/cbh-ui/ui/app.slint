@@ -45,7 +45,6 @@ component NavItem inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 10px;
-        vertical-alignment: center;
         Rectangle {
             width: 22px;
             height: 22px;
@@ -115,7 +114,6 @@ component EntryRow inherits Rectangle {
         padding-left: 12px;
         padding-right: 8px;
         spacing: 8px;
-        vertical-alignment: center;
 
         Rectangle {
             width: 4px;
@@ -126,7 +124,6 @@ component EntryRow inherits Rectangle {
 
         VerticalLayout {
             spacing: 3px;
-            vertical-alignment: center;
             Text {
                 text: entry.preview;
                 color: Palette.text;
@@ -207,7 +204,6 @@ export component AppWindow inherits Window {
     in-out property <string> shortcut-error: "";
 
     in-out property <int> theme-pref: 0;
-    in-out property <int> close-pref: 0;
     in-out property <bool> start-hidden: false;
     in-out property <bool> launch-at-login: false;
 
@@ -230,20 +226,16 @@ export component AppWindow inherits Window {
     callback save-excluded(string);
     callback apply-shortcut(string);
     callback set-theme(int);
-    callback set-close-pref(int);
     callback set-start-hidden(bool);
     callback set-launch-at-login(bool);
     callback refresh();
     callback dismiss-banner();
     callback move-selection(int);
     callback activate-selected(int);
-    callback request-close();
+    callback hide-window();
 
     init => { Palette.dark = root.dark; }
     changed dark => { Palette.dark = root.dark; }
-
-    // Honour "close = hide" without losing the window; the Rust side decides.
-    close-requested => { root.request-close(); }
 
     // Keep the selection inside the list whenever the data changes.
     changed entries => {
@@ -294,7 +286,6 @@ export component AppWindow inherits Window {
                     Rectangle { height: 1px; background: Palette.border; }
                     HorizontalLayout {
                         spacing: 8px;
-                        vertical-alignment: center;
                         Rectangle {
                             width: 8px;
                             height: 8px;
@@ -424,7 +415,6 @@ export component AppWindow inherits Window {
                                     padding-left: 10px;
                                     padding-right: 8px;
                                     spacing: 8px;
-                                    vertical-alignment: center;
                                     Text {
                                         text: entry.preview;
                                         color: Palette.text;
@@ -450,7 +440,6 @@ export component AppWindow inherits Window {
 
                     HorizontalLayout {
                         alignment: space-between;
-                        vertical-alignment: center;
                         VerticalLayout {
                             spacing: 2px;
                             Text { text: @tr("Clipboard history"); color: Palette.text; font-size: 20px; font-weight: 700; }
@@ -478,7 +467,6 @@ export component AppWindow inherits Window {
                             padding-left: 12px;
                             padding-right: 12px;
                             spacing: 8px;
-                            vertical-alignment: center;
                             Text { text: "⌕"; color: Palette.muted; font-size: 14px; }
                             TextInput {
                                 text <=> root.query;
@@ -525,12 +513,12 @@ export component AppWindow inherits Window {
 
                     if (root.entries.length > 0) : ListView {
                         vertical-stretch: 1;
-                        for entry[index] in root.entries : EntryRow {
-                            entry: entry;
+                        for item[index] in root.entries : EntryRow {
+                            entry: item;
                             selected: index == root.selected;
-                            copy => { root.selected = index; root.copy-entry(entry.id); }
-                            toggle-pin => { root.selected = index; root.toggle-pin(entry.id, !entry.pinned); }
-                            remove => { root.selected = index; root.delete-entry(entry.id); }
+                            copy => { root.selected = index; root.copy-entry(item.id); }
+                            toggle-pin => { root.selected = index; root.toggle-pin(item.id, !item.pinned); }
+                            remove => { root.selected = index; root.delete-entry(item.id); }
                         }
                     }
 
@@ -596,23 +584,24 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                 }
                             }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                FieldLabel { text: @tr("When the window closes"); }
-                                ComboBox {
-                                    model: [@tr("Quit the application"), @tr("Hide the window")];
-                                    current-index: root.close-pref;
-                                    selected(index) => { root.set-close-pref(index); }
-                                }
+                            Text {
+                                text: @tr("Closing the window quits the application. Use \"Hide window\" to keep it running in the background; launching it again brings the window back.");
+                                color: Palette.muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            Button {
+                                text: @tr("Hide window");
+                                clicked => { root.hide-window(); }
                             }
                             CheckBox {
                                 text: @tr("Start hidden (launch it again to show the window)");
-                                checked: root.start-hidden;
+                                checked <=> root.start-hidden;
                                 toggled => { root.set-start-hidden(self.checked); }
                             }
                             CheckBox {
                                 text: @tr("Launch at login");
-                                checked: root.launch-at-login;
+                                checked <=> root.launch-at-login;
                                 toggled => { root.set-launch-at-login(self.checked); }
                             }
                         }
@@ -623,7 +612,7 @@ export component AppWindow inherits Window {
                                 spacing: 10px;
                                 FieldLabel { text: @tr("Maximum entries"); }
                                 SpinBox {
-                                    value: root.max-entries;
+                                    value <=> root.max-entries;
                                     minimum: 10;
                                     maximum: 5000;
                                     edited(value) => { root.save-limits(value, root.retention-days, root.max-chars); }
@@ -633,7 +622,7 @@ export component AppWindow inherits Window {
                                 spacing: 10px;
                                 FieldLabel { text: @tr("Keep for (days, 0 = forever)"); }
                                 SpinBox {
-                                    value: root.retention-days;
+                                    value <=> root.retention-days;
                                     minimum: 0;
                                     maximum: 3650;
                                     edited(value) => { root.save-limits(root.max-entries, value, root.max-chars); }
@@ -643,7 +632,7 @@ export component AppWindow inherits Window {
                                 spacing: 10px;
                                 FieldLabel { text: @tr("Ignore entries longer than (characters)"); }
                                 SpinBox {
-                                    value: root.max-chars;
+                                    value <=> root.max-chars;
                                     minimum: 100;
                                     maximum: 5000000;
                                     edited(value) => { root.save-limits(root.max-entries, root.retention-days, value); }
@@ -661,17 +650,17 @@ export component AppWindow inherits Window {
                             Text { text: @tr("Privacy"); color: Palette.text; font-size: 14px; font-weight: 600; }
                             CheckBox {
                                 text: @tr("Record clipboard content");
-                                checked: root.monitoring;
+                                checked <=> root.monitoring;
                                 toggled => { root.set-monitoring(self.checked); }
                             }
                             CheckBox {
                                 text: @tr("Private mode (nothing is recorded while it is on)");
-                                checked: root.private-mode;
+                                checked <=> root.private-mode;
                                 toggled => { root.set-private-mode(self.checked); }
                             }
                             CheckBox {
                                 text: @tr("Skip password-manager secrets (apps that flag them)");
-                                checked: root.detect-hints;
+                                checked <=> root.detect-hints;
                                 toggled => { root.set-hints(self.checked); }
                             }
                             FieldLabel { text: @tr("Never record these applications (comma separated)"); }
@@ -716,7 +705,7 @@ export component AppWindow inherits Window {
                                 FieldLabel { text: @tr("Theme"); }
                                 ComboBox {
                                     model: [@tr("Follow the system"), @tr("Light"), @tr("Dark")];
-                                    current-index: root.theme-pref;
+                                    current-index <=> root.theme-pref;
                                     selected(index) => { root.set-theme(index); }
                                 }
                             }

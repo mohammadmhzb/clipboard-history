@@ -239,11 +239,12 @@ expect_eq "RequestCopy() rejects a missing entry" "$(call RequestCopy '(s)' '["n
 
 UI_DEFAULTS="$(call GetUiSettings)"
 expect_contains "GetUiSettings() reports defaults" "$UI_DEFAULTS" '"theme":"system"'
-UI_APPLIED="$(call UpdateUiSettings '(s)' '["{\"theme\":\"dark\",\"closeAction\":\"hide\"}"]')"
+UI_APPLIED="$(call UpdateUiSettings '(s)' '["{\"theme\":\"dark\",\"startHidden\":true}"]')"
 expect_contains "UpdateUiSettings() stores the theme" "$UI_APPLIED" '"theme":"dark"'
-expect_eq "GetUiSettings() reads back the close action" \
-  "$(call GetUiSettings | python3 -c 'import json,sys; print(json.load(sys.stdin)["closeAction"])')" \
-  "hide"
+expect_eq "GetUiSettings() reads back the start-hidden flag" \
+  "$(call GetUiSettings | python3 -c 'import json,sys; print(json.load(sys.stdin)["startHidden"])')" \
+  "True"
+
 if call UpdateUiSettings '(s)' '["{\"theme\":\"neon\"}"]' >/dev/null 2>&1; then
   bad "UpdateUiSettings() accepted an invalid enum value"
 else

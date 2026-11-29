@@ -153,7 +153,7 @@ cat <<'CHECKLIST'
   [ ] Shortcut: change it, check `gnome-extensions prefs` shows the same value, then use it
   [ ] Launch at login: enable, log out/in -> application starts hidden; launching it shows the window
   [ ] Close the window (Quit) -> the daemon keeps running, Super+V still works
-  [ ] Close with "Hide" instead -> the process stays; launching again shows the window
+  [ ] "Hide window" in Settings -> the window disappears, the process stays; launching again shows it
   [ ] systemctl --user restart clipboard-history.service -> banner appears, then reconnects
   [ ] Start the application twice -> a single window is focused, no second instance
   [ ] Keyboard in History: Up/Down move the selection, Enter copies, Space pins, Delete removes

@@ -27,7 +27,7 @@ pub use error::{Error, Result};
 pub use model::{
     AddRequest, AddResult, CaptureReason, Entry, Limits, Settings, Stats, Status,
 };
-pub use ui::{CloseAction, ThemePreference, UiSettings};
+pub use ui::{ThemePreference, UiSettings};
 
 #[cfg(feature = "sqlite")]
 pub use status::{read_snapshot, DbSnapshot};

@@ -205,13 +205,14 @@ a dashboard never counts history itself and can never disagree with the database
 ### UiSettings
 
 ```json
-{"theme":"system","closeAction":"quit","startHidden":false,"launchAtLogin":false}
+{"theme":"system","startHidden":false,"launchAtLogin":false}
 ```
 
 Desktop-application preferences, stored by the daemon in its `meta` table under a **separate key**
 from the core settings, so the extension's setting pushes cannot overwrite them. `theme` is
-`system|light|dark`, `closeAction` is `quit|hide`. Unknown enum values are rejected with
-`InvalidArgs` instead of being silently defaulted.
+`system|light|dark`. Unknown enum values are rejected with `InvalidArgs` instead of being silently
+defaulted. There is no close-action setting: Slint 1.x cannot intercept the window-close event, so
+closing quits; the application is kept in the background with "Hide window" plus `startHidden`.
 
 ### Shortcut
 

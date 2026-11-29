@@ -1131,13 +1131,12 @@ mod tests {
     #[test]
     fn ui_settings_roundtrip_and_fall_back_to_defaults() {
         let (mut store, _clock) = store_with_clock(200, 0);
-        use crate::ui::{CloseAction, ThemePreference, UiSettings};
+        use crate::ui::{ThemePreference, UiSettings};
 
         assert_eq!(store.ui_settings().unwrap(), UiSettings::default());
 
         let wanted = UiSettings {
             theme: ThemePreference::Dark,
-            close_action: CloseAction::Hide,
             start_hidden: true,
             launch_at_login: true,
         };

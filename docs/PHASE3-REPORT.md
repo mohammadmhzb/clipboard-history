@@ -139,11 +139,14 @@ fabrication. `scripts/screenshot-ui.sh` captures the three screens with `grim` o
 ## 8. Known limitations of this phase
 
 1. **Uncompiled Rust and Slint.** The highest risk is the Slint file (attached properties such as
-   `vertical-stretch`, `for entry[index]`, `close-requested`) and the zbus proxy/`MessageStream`
-   surface. Failures will be local and the compiler names them exactly.
+   `vertical-stretch`, `for item[index]`, `@children`) and the zbus proxy/`MessageStream` surface.
+   Failures will be local and the compiler names them exactly. Two compile errors found by an
+   independent read-through were fixed before this commit: a self-referential `entry: entry` binding
+   in the indexed repeat, and `close-requested`, which Slint 1.x does not provide on `Window`.
 2. **No tests of the visual layer.** There is no automated GUI test; the checklist is manual.
-3. **No tray icon.** "Hide on close" keeps the process alive, but only a second launch (SIGUSR1 to the
-   running instance) or the desktop entry brings the window back. "Quit" is the default.
+3. **No tray icon, and closing quits.** Slint 1.x cannot intercept the window-close event, so the
+   application keeps itself in the background with an explicit "Hide window" action (and
+   `--hidden`/launch-at-login); a second launch focuses the running instance.
 4. **Direction-aware content, not full RTL.** Entries are aligned per their first strong character;
    the layout stays LTR and there is no Persian translation.
 5. **Copying needs the GNOME extension** — by design, since it owns the clipboard on Wayland.
@@ -169,7 +172,7 @@ scripts/verify-phase3.sh 2>&1 | tee ~/cbh-phase3.log
 
 Then the checklist printed by `verify-phase3.sh` (navigation, dashboard numbers, live updates,
 search, pin/delete/clear, copy and paste, settings persistence, privacy toggles, theme, shortcut,
-launch at login, close/hide, daemon restart, second launch, keyboard, Persian rendering, empty
+launch at login, hiding, daemon restart, second launch, keyboard, Persian rendering, empty
 states) and `scripts/screenshot-ui.sh screenshots/`.
 
 ## 10. Suggested next phase

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use async_channel::Sender;
-use cbh_core::{CloseAction, Entry, ThemePreference, UiSettings};
+use cbh_core::{Entry, ThemePreference, UiSettings};
 use dbus::{Command, Update};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
@@ -241,15 +241,6 @@ fn wire(window: &AppWindow, ui: &Ui, system_dark: bool) {
     }
     {
         let ui = ui.clone();
-        window.on_set_close_pref(move |index| {
-            if let Some(window) = ui.window() {
-                window.set_close_pref(index);
-                save_ui(&ui);
-            }
-        });
-    }
-    {
-        let ui = ui.clone();
         window.on_set_start_hidden(move |hidden| {
             if let Some(window) = ui.window() {
                 window.set_start_hidden(hidden);
@@ -320,12 +311,9 @@ fn wire(window: &AppWindow, ui: &Ui, system_dark: bool) {
 
     {
         let ui = ui.clone();
-        window.on_request_close(move || {
-            let Some(window) = ui.window() else { return };
-            if window.get_close_pref() == 1 {
+        window.on_hide_window(move || {
+            if let Some(window) = ui.window() {
                 let _ = window.hide();
-            } else {
-                let _ = slint::quit_event_loop();
             }
         });
     }
@@ -340,11 +328,6 @@ fn save_ui(ui: &Ui) {
 fn current_ui(window: &AppWindow) -> UiSettings {
     UiSettings {
         theme: index_to_theme(window.get_theme_pref()),
-        close_action: if window.get_close_pref() == 1 {
-            CloseAction::Hide
-        } else {
-            CloseAction::Quit
-        },
         start_hidden: window.get_start_hidden(),
         launch_at_login: window.get_launch_at_login(),
     }
@@ -439,7 +422,6 @@ fn apply(window: &AppWindow, update: Update, system_dark: bool, search_seq: &Ato
 
             window.set_theme_pref(theme_to_index(ui.theme));
             window.set_dark(theme::is_dark(ui.theme, system_dark));
-            window.set_close_pref(if ui.close_action == CloseAction::Hide { 1 } else { 0 });
             window.set_start_hidden(ui.start_hidden);
             window.set_searching(false);
         }
@@ -453,7 +435,6 @@ fn apply(window: &AppWindow, update: Update, system_dark: bool, search_seq: &Ato
         Update::Ui(ui) => {
             window.set_theme_pref(theme_to_index(ui.theme));
             window.set_dark(theme::is_dark(ui.theme, system_dark));
-            window.set_close_pref(if ui.close_action == CloseAction::Hide { 1 } else { 0 });
             window.set_start_hidden(ui.start_hidden);
         }
         Update::Shortcut { current, default } => {
