@@ -49,6 +49,9 @@ pub trait Daemon {
     #[zbus(name = "Clear")]
     fn clear(&self, keep_pinned: bool) -> zbus::Result<u32>;
 
+    #[zbus(name = "GetEntry")]
+    fn get_entry(&self, id: &str) -> zbus::Result<String>;
+
     #[zbus(name = "GetSettings")]
     fn get_settings(&self) -> zbus::Result<String>;
 

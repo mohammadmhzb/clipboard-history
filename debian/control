@@ -1,0 +1,30 @@
+Source: clipboard-history-manager
+Section: x11
+Priority: optional
+Maintainer: Debian Clipboard History Maintainer <pkg-clipboard-history@lists.alioth.debian.org>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Homepage: https://github.com/developer-model/clipboard-history
+
+Package: clipboard-history-manager
+Architecture: amd64
+Depends: ${misc:Depends}, ${shlibs:Depends}, dbus, gnome-shell (>= 45), libglib2.0-bin, systemd
+Description: Clipboard history manager for GNOME Shell
+ Clipboard History is a native GNOME clipboard manager that records your
+ clipboard history locally and makes it available through a Super+V popup
+ (GNOME Shell extension), a Slint desktop application, and a Rust background
+ daemon with SQLite persistence.
+ .
+ Features:
+  * Super+V clipboard history popup with search, pinning and privacy controls
+  * Rust background daemon owning SQLite persistence, exposed over D-Bus
+  * Slint desktop application for browsing and managing history
+  * D-Bus activation and systemd user service integration
+  * GNOME Shell extension with preferences (GSettings)
+  * Desktop application menu entry and application icon
+ .
+ The daemon is owned by the logged-in user and stores history under
+ $XDG_DATA_HOME/clipboard-history-manager@local/history.sqlite3 (default
+ ~/.local/share/clipboard-history-manager@local/). Nothing is sent over the
+ network and the application data directory is preserved across upgrades and
+ removals.

@@ -1,0 +1,23 @@
+#!/bin/sh
+# prerm for clipboard-history-manager
+#
+# Runs before removal. Per-user services are left running: this script runs as the
+# invoking user (root during apt removal has no user session), so systemctl --user
+# cannot reach every user's session and must not be used to stop daemons globally.
+# User data (database, settings, spool) is never touched.
+set -e
+
+case "$1" in
+    remove|deconfigure|upgrade|failed-upgrade|abort-install|abort-upgrade)
+        # Best effort: only the invoking user's session can be addressed, and root has
+        # none. Per-user daemons keep running; they are unaffected by binary removal
+        # on Linux (the inode stays valid while open) and user data is preserved.
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl --user disable --now clipboard-history.service 2>/dev/null || true
+        fi
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

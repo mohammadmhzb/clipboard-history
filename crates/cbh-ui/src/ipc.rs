@@ -5,17 +5,17 @@
 
 use cbh_core::{Entry, Settings, Stats, UiSettings};
 
-pub const SERVICE_NAME: &str = "org.clipboardhistory.Service";
 pub const SERVICE_PATH: &str = "/org/clipboardhistory/Service";
 pub const SERVICE_INTERFACE: &str = "org.clipboardhistory.Service";
 
 /// Entries returned by `List`/`Search`. Invalid records are dropped instead of being rendered.
 pub fn parse_entries(json: &str) -> Vec<Entry> {
-    let Ok(entries) = serde_json::from_str::<Vec<Entry>>(json) else {
+    let Ok(array) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
         return Vec::new();
     };
-    entries
+    array
         .into_iter()
+        .filter_map(|value| serde_json::from_value::<Entry>(value).ok())
         .filter(|entry| !entry.id.is_empty() && !entry.text.is_empty())
         .collect()
 }

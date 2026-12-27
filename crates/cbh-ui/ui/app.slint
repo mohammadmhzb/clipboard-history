@@ -161,8 +161,6 @@ component EntryRow inherits Rectangle {
 
 export component AppWindow inherits Window {
     title: @tr("Clipboard History");
-    width: 1120px;
-    height: 720px;
     min-width: 900px;
     min-height: 600px;
     background: Palette.window;
@@ -190,10 +188,9 @@ export component AppWindow inherits Window {
     in-out property <bool> last-rtl: false;
     in-out property <string> last-time: "—";
 
-    // Slint's SpinBox is float typed, so these are floats too; the Rust side rounds them.
-    in-out property <float> max-entries: 200;
-    in-out property <float> retention-days: 0;
-    in-out property <float> max-chars: 100000;
+    in-out property <int> max-entries: 200;
+    in-out property <int> retention-days: 0;
+    in-out property <int> max-chars: 100000;
     in-out property <bool> monitoring: true;
     in-out property <bool> private-mode: false;
     in-out property <bool> detect-hints: true;
@@ -220,7 +217,7 @@ export component AppWindow inherits Window {
     callback ask-clear();
     callback cancel-clear();
     callback clear-history();
-    callback save-limits(float, float, float);
+    callback save-limits(int, int, int);
     callback set-monitoring(bool);
     callback set-private-mode(bool);
     callback set-hints(bool);
@@ -348,10 +345,10 @@ export component AppWindow inherits Window {
 
                         HorizontalLayout {
                             spacing: 12px;
-                            StatTile { value: "\(root.stat-entries)"; caption: @tr("Entries stored"); }
-                            StatTile { value: "\(root.stat-pinned)"; caption: @tr("Pinned"); }
-                            StatTile { value: "\(root.stat-recent)"; caption: @tr("Last 24 hours"); }
-                            StatTile { value: "\(root.stat-chars)"; caption: @tr("Characters"); }
+                            StatTile { value: "\{root.stat-entries}"; caption: @tr("Entries stored"); }
+                            StatTile { value: "\{root.stat-pinned}"; caption: @tr("Pinned"); }
+                            StatTile { value: "\{root.stat-recent}"; caption: @tr("Last 24 hours"); }
+                            StatTile { value: "\{root.stat-chars}"; caption: @tr("Characters"); }
                         }
 
                         Card {
@@ -473,7 +470,7 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 font-size: 13px;
                                 color: Palette.text;
-                                edited(text) => { root.search(text); }
+                                edited => { root.search(root.query); }
                                 accepted => { root.search(root.query); }
                             }
                             Text {
@@ -531,7 +528,7 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             text: root.entries.length == 0 ? ""
-                                : "\(root.selected + 1) / \(root.entries.length)";
+                                : "\{root.selected + 1} / \{root.entries.length}";
                             color: Palette.muted;
                             font-size: 10px;
                         }
@@ -704,7 +701,6 @@ export component AppWindow inherits Window {
                                 ComboBox {
                                     model: [@tr("Follow the system"), @tr("Light"), @tr("Dark")];
                                     current-index <=> root.theme-pref;
-                                    selected(index) => { root.set-theme(index); }
                                 }
                             }
                         }

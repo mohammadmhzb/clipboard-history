@@ -1,0 +1,57 @@
+#!/usr/bin/make -f
+
+# Debian packaging rules for clipboard-history-manager (native package, version 0.3.0).
+#
+# Build: cargo build --release --workspace --locked (Rust toolchain required at build time only;
+# the shipped .deb needs neither Rust nor Cargo at runtime).
+# Install: files are placed into debian/clipboard-history-manager manually so we keep full control
+# over the target layout and never touch user data.
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --workspace --locked
+
+override_dh_auto_install:
+	install -d debian/clipboard-history-manager/usr/bin
+	install -m755 target/release/cbh-daemon debian/clipboard-history-manager/usr/bin/
+	install -m755 target/release/cbh-ui debian/clipboard-history-manager/usr/bin/
+
+	# GNOME Shell extension (system-wide, all users).
+	install -d debian/clipboard-history-manager/usr/share/gnome-shell/extensions/clipboard-history-manager@local
+	cp -a metadata.json extension.js prefs.js stylesheet.css lib schemas \
+		debian/clipboard-history-manager/usr/share/gnome-shell/extensions/clipboard-history-manager@local/
+
+	# Global GSettings schema. The same schema file is also shipped inside the extension
+	# directory so GNOME Shell can load it for the extension; the global copy makes it
+	# discoverable by the gsettings CLI and by the daemon's first-start settings import.
+	# These are different directories, so glib-compile-schemas on /usr/share/glib-2.0/schemas/
+	# never sees a duplicate schema ID.
+	install -d debian/clipboard-history-manager/usr/share/glib-2.0/schemas
+	install -m644 schemas/org.gnome.shell.extensions.clipboard-history-manager.gschema.xml \
+		debian/clipboard-history-manager/usr/share/glib-2.0/schemas/
+
+	# D-Bus activation service (session bus).
+	install -d debian/clipboard-history-manager/usr/share/dbus-1/services
+	sed 's|@BIN@|/usr/bin/cbh-daemon|g' data/org.clipboardhistory.Service.service \
+		> debian/clipboard-history-manager/usr/share/dbus-1/services/org.clipboardhistory.Service.service
+
+	# systemd user unit (per-user, not enabled by default).
+	install -d debian/clipboard-history-manager/usr/lib/systemd/user
+	sed 's|@BIN@|/usr/bin/cbh-daemon|g' data/clipboard-history.service \
+		> debian/clipboard-history-manager/usr/lib/systemd/user/clipboard-history.service
+
+	# Desktop entry and icon.
+	install -d debian/clipboard-history-manager/usr/share/applications
+	sed 's|@BIN@|/usr/bin/cbh-ui|g' data/cbh-ui.desktop \
+		> debian/clipboard-history-manager/usr/share/applications/cbh-ui.desktop
+
+	install -d debian/clipboard-history-manager/usr/share/icons/hicolor/scalable/apps
+	install -m644 data/icons/cbh-ui.svg \
+		debian/clipboard-history-manager/usr/share/icons/hicolor/scalable/apps/cbh-ui.svg
+
+override_dh_strip:
+	# The Rust release profile already strips the binaries (strip = "debuginfo").
+	# There is no debug info left to split, so skip dh_strip.
+	true

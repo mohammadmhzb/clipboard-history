@@ -46,6 +46,91 @@ def watch_signal(name: str, timeout_ms: int) -> int:
     return 1
 
 
+def _tokenize_signature(sig: str) -> list[str]:
+    """Split a D-Bus signature into top-level type tokens.
+
+    Handles arrays (`as`, `a{sv}`, etc.) and nested tuples.
+    """
+    tokens = []
+    i = 0
+    while i < len(sig):
+        ch = sig[i]
+        if ch == ',':
+            i += 1
+            continue
+        if ch in 'busytixdnvgoh':
+            tokens.append(ch)
+            i += 1
+        elif ch == 'a':
+            # Array: 'a' followed by element type (which may itself be an array or tuple)
+            j = i + 1
+            if j < len(sig) and sig[j] == '{':
+                # Dict entry: a{kt,vt}
+                depth = 1
+                j += 1
+                while j < len(sig) and depth > 0:
+                    if sig[j] == '{':
+                        depth += 1
+                    elif sig[j] == '}':
+                        depth -= 1
+                    j += 1
+            elif j < len(sig) and sig[j] == '(':
+                # Array of tuples: a(...)
+                depth = 1
+                j += 1
+                while j < len(sig) and depth > 0:
+                    if sig[j] == '(':
+                        depth += 1
+                    elif sig[j] == ')':
+                        depth -= 1
+                    j += 1
+            else:
+                # Simple array: as, ai, etc.
+                j = i + 2
+            tokens.append(sig[i:j])
+            i = j
+        elif ch == '(':
+            # Nested tuple: (...)
+            j = i + 1
+            depth = 1
+            while j < len(sig) and depth > 0:
+                if sig[j] == '(':
+                    depth += 1
+                elif sig[j] == ')':
+                    depth -= 1
+                j += 1
+            tokens.append(sig[i:j])
+            i = j
+        else:
+            raise TypeError(f'unknown signature character {ch!r} at position {i} in {sig!r}')
+    return tokens
+
+
+def build_variant(signature: str, value) -> GLib.Variant:
+    """Build a GLib.Variant from a signature and a JSON-parsed value.
+
+    Arrays ('a' followed by an element type) must be built with a
+    VariantBuilder because GLib.Variant(signature, tuple) cannot infer
+    element types from empty or mixed Python lists.
+    """
+    if signature.startswith('a'):
+        element_sig = signature[1:]
+        builder = GLib.VariantBuilder.new(GLib.VariantType(signature))
+        for item in value:
+            builder.add_value(build_variant(element_sig, item))
+        return builder.end()
+    if signature.startswith('('):
+        inner = signature[1:-1]
+        parts = _tokenize_signature(inner)
+        if len(parts) != len(value):
+            raise TypeError(f'signature {signature} expects {len(parts)} values, got {len(value)}')
+        builder = GLib.VariantBuilder.new(GLib.VariantType(signature))
+        for part_sig, part_value in zip(parts, value):
+            builder.add_value(build_variant(part_sig, part_value))
+        return builder.end()
+    return GLib.Variant(signature, value)
+
+
 def call(method: str) -> int:
     signature = sys.argv[2] if len(sys.argv) > 2 else "()"
     args = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
@@ -57,7 +142,7 @@ def call(method: str) -> int:
             OBJECT_PATH,
             INTERFACE,
             method,
-            GLib.Variant(signature, tuple(args)),
+            build_variant(signature, args),
             None,
             Gio.DBusCallFlags.NONE,
             8000,

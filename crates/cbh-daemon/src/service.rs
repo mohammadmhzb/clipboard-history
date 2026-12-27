@@ -188,11 +188,11 @@ impl Service {
     /// declared functions themselves are never called.
     #[allow(dead_code)]
     #[zbus(signal)]
-    async fn Changed(emitter: &zbus::SignalEmitter<'_>, reason: &str) -> zbus::Result<()>;
+    async fn Changed(&self, _context: &zbus::object_server::SignalContext<'_>, reason: String) -> zbus::Result<()>;
 
     #[allow(dead_code)]
     #[zbus(signal)]
-    async fn CopyRequested(emitter: &zbus::SignalEmitter<'_>, entry_id: &str) -> zbus::Result<()>;
+    async fn CopyRequested(&self, _context: &zbus::object_server::SignalContext<'_>, entry_id: String) -> zbus::Result<()>;
 
     /// Availability probe. Cheap enough to call on every reconnect.
     #[zbus(name = "Ping")]

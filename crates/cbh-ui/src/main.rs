@@ -129,7 +129,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if primary.take_activation() {
                     if let Some(window) = ui.window() {
                         let _ = window.show();
-                        window.request_redraw();
                     }
                 }
             },
@@ -211,11 +210,11 @@ fn wire(window: &AppWindow, ui: &Ui, system_dark: bool) {
 
     {
         let ui = ui.clone();
-        window.on_save_limits(move |max_entries, retention_days, max_chars| {
+        window.on_save_limits(move |max_entries: i32, retention_days: i32, max_chars: i32| {
             ui.send(Command::SaveLimits {
-                max_entries: round_to_i64(max_entries),
-                retention_days: round_to_i64(retention_days),
-                max_chars: round_to_i64(max_chars),
+                max_entries: max_entries as i64,
+                retention_days: retention_days as i64,
+                max_chars: max_chars as i64,
             });
         });
     }
@@ -246,6 +245,16 @@ fn wire(window: &AppWindow, ui: &Ui, system_dark: bool) {
         });
     }
 
+    {
+        let ui = ui.clone();
+        window.on_set_theme(move |index| {
+            if let Some(window) = ui.window() {
+                window.set_theme_pref(index);
+                window.set_dark(theme::is_dark(index_to_theme(index), system_dark));
+                save_ui(&ui);
+            }
+        });
+    }
     {
         let ui = ui.clone();
         window.on_set_theme(move |index| {
@@ -366,15 +375,6 @@ fn index_to_theme(index: i32) -> ThemePreference {
     }
 }
 
-/// Slint exposes the spin boxes as floats; the daemon takes integers.
-fn round_to_i64(value: f32) -> i64 {
-    if value.is_finite() {
-        value.round() as i64
-    } else {
-        0
-    }
-}
-
 fn entry_item(entry: &Entry, now: i64) -> EntryItem {
     EntryItem {
         id: SharedString::from(entry.id.clone()),
@@ -444,9 +444,9 @@ fn apply(window: &AppWindow, update: Update, system_dark: bool, search_seq: &Ato
             window.set_stat_recent(stats.recent_entries as i32);
             window.set_stat_chars(stats.total_chars as i32);
 
-            window.set_max_entries(settings.limits.max_entries as f32);
-            window.set_retention_days(settings.limits.retention_days as f32);
-            window.set_max_chars(settings.limits.max_chars as f32);
+            window.set_max_entries(settings.limits.max_entries as i32);
+            window.set_retention_days(settings.limits.retention_days as i32);
+            window.set_max_chars(settings.limits.max_chars as i32);
             window.set_monitoring(settings.monitoring_enabled);
             window.set_private_mode(settings.private_mode);
             window.set_detect_hints(settings.detect_password_hints);

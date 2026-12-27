@@ -1,0 +1,35 @@
+#!/bin/sh
+# postinst for clipboard-history-manager
+#
+# Runs as root during package installation. It must NOT start or enable the daemon
+# for every user: there is no user session as root, and the daemon must run as the
+# logged-in user. The daemon is started per-user through D-Bus activation when the
+# GNOME extension first contacts org.clipboardhistory.Service, or the user may
+# enable it manually with: systemctl --user enable --now clipboard-history.service
+set -e
+
+case "$1" in
+    configure|abort-upgrade|abort-remove|abort-deconfigure)
+        # Compile GSettings schemas system-wide so the schema is discoverable by
+        # gsettings and by the daemon's first-start settings import.
+        if [ -x /usr/bin/glib-compile-schemas ]; then
+            glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+        fi
+
+        # Rebuild desktop database and icon cache (best effort).
+        if [ -x /usr/bin/update-desktop-database ]; then
+            update-desktop-database /usr/share/applications 2>/dev/null || true
+        fi
+        if [ -x /usr/bin/gtk-update-icon-cache ]; then
+            gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
+        fi
+
+        # Do not start or enable the systemd user service here: root has no user
+        # session. systemd must be able to find the unit (installed under
+        # /usr/lib/systemd/user), but per-user enablement is deliberate.
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

@@ -1,0 +1,9 @@
+clipboard-history-manager (0.3.0) stable; urgency=medium
+
+  * Initial Debian package.
+    Clipboard history manager for GNOME Shell: Super+V popup with search,
+    pinning and privacy controls, Rust background daemon with SQLite
+    persistence, Slint desktop application, D-Bus activation, systemd user
+    service, GNOME Shell extension, desktop entry and icon.
+
+ -- Debian Clipboard History Maintainer <pkg-clipboard-history@lists.alioth.debian.org>  Sat, 27 Dec 2026 00:00:00 +0000

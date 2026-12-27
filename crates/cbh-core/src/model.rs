@@ -22,6 +22,7 @@ pub struct Entry {
     pub id: String,
     pub text: String,
     pub ts: i64,
+    #[serde(default)]
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_app: Option<String>,
