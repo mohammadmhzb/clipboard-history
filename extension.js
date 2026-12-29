@@ -30,6 +30,16 @@ export default class ClipboardHistoryExtension extends Extension {
     enable() {
         console.log('clipboard-history: enable() start');
         this._alive = true;
+        // D-Bus Extension lifecycle state (org.clipboardhistory.Extension).
+        // _ownerId is the numeric bus-ownership ID; _exported is the Gio.DBusExportedObject.
+        // They are deliberately separate. _isLoaded is written only through _updateLoadedState().
+        this._extensionLifecycle = (this._extensionLifecycle ?? 0) + 1;
+        this._ownerId = 0;
+        this._exported = null;
+        this._dbusConnection = null;
+        this._exportReady = false;
+        this._initComplete = false;
+        this._nameAcquired = false;
         this._settings = this.getSettings();
         this._signalIds = [];
         this._sources = new Set();
@@ -74,10 +84,111 @@ export default class ClipboardHistoryExtension extends Extension {
         // A copy made while the shell was restarting would otherwise be lost; the daemon's
         // deduplication makes this a no-op when the clipboard already is the newest entry.
         this._monitor.captureCurrent();
+
+        // ---- D-Bus Extension: org.clipboardhistory.Extension at /org/clipboardhistory/Extension ----
+        const gen = this._extensionLifecycle;
+        const self = this;
+        const extensionXml = [
+            '<node>',
+            '  <interface name="org.clipboardhistory.Extension">',
+            '    <method name="GetStatus">',
+            '      <arg type="s" direction="out" name="status"/>',
+            '    </method>',
+            '    <signal name="Loaded"/>',
+            '  </interface>',
+            '</node>',
+        ].join('\n');
+
+        try {
+            // wrapJSObject(introspection XML, implementation) -- argument order matters.
+            this._exported = Gio.DBusExportedObject.wrapJSObject(extensionXml, this);
+        } catch (err) {
+            console.error(`clipboard-history: cannot create D-Bus extension object: ${err.message}`);
+            this._exported = null;
+            this._updateLoadedState(gen);
+            return;
+        }
+
+        this._ownerId = Gio.bus_own_name(
+            Gio.BusType.SESSION,
+            'org.clipboardhistory.Extension',
+            Gio.BusNameOwnerFlags.NONE,
+            // onBusAcquired: we have a connection; export the object onto it.
+            function onBusAcquired(connection, _name) {
+                if (gen !== self._extensionLifecycle) return;
+                self._dbusConnection = connection;
+                try {
+                    self._exported.export(connection, '/org/clipboardhistory/Extension');
+                    self._exportReady = true;
+                } catch (err) {
+                    console.error(`clipboard-history: cannot export D-Bus extension object: ${err.message}`);
+                    self._exportReady = false;
+                    self._updateLoadedState(gen);
+                    return;
+                }
+                // Readiness is derived from explicit conditions in _updateLoadedState().
+                self._updateLoadedState(gen);
+            },
+            // onNameAcquired: we own the bus name -> readiness is derived in _updateLoadedState().
+            function onNameAcquired(_connection, _name) {
+                if (gen !== self._extensionLifecycle) return;
+                self._nameAcquired = true;
+                self._updateLoadedState(gen);
+            },
+            // onNameLost: we lost the bus name -> unexport and drop the connection reference.
+            function onNameLost(_connection, _name) {
+                if (gen !== self._extensionLifecycle) return;
+                if (self._exported) {
+                    try {
+                        self._exported.unexport();
+                    } catch {
+                        // Best effort.
+                    }
+                    self._exported = null;
+                }
+                self._exportReady = false;
+                self._nameAcquired = false;
+                self._dbusConnection = null;
+                self._updateLoadedState(gen);
+            }
+        );
+
+        // All enable() initialization is complete. Readiness still requires
+        // onNameAcquired to confirm bus-name ownership before _updateLoadedState
+        // can report ready.
+        this._initComplete = true;
+        this._updateLoadedState(gen);
     }
 
     disable() {
         this._alive = false;
+        // D-Bus Extension lifecycle cleanup (idempotent). Bump the generation so any in-flight
+        // callbacks from this enable() are treated as stale and ignored.
+        this._extensionLifecycle++;
+        const gen = this._extensionLifecycle;
+
+        if (this._exported) {
+            try {
+                this._exported.unexport();
+            } catch {
+                // Best effort: dropping the reference is enough on older shells.
+            }
+            this._exported = null;
+        }
+        if (this._ownerId) {
+            try {
+                Gio.bus_unown_name(this._ownerId);
+            } catch {
+                // Best effort.
+            }
+            this._ownerId = 0;
+        }
+        this._dbusConnection = null;
+        this._exportReady = false;
+        this._initComplete = false;
+        this._nameAcquired = false;
+        this._updateLoadedState(gen);
+
         this._popup?.destroy();
         this._popup = null;
         this._monitor?.disable();
@@ -202,6 +313,39 @@ export default class ClipboardHistoryExtension extends Extension {
             this._vkeyboard.notify_keyval(t(), Clutter.KEY_Control_L, R);
         } catch (e) {
             console.error(`clipboard-history: auto-paste failed (${e.message}); entry is on the clipboard, press Ctrl+V`);
+        }
+    }
+
+    // ---- D-Bus Extension: org.clipboardhistory.Extension ----
+
+    /** Returns 'loaded' once the extension has exported its D-Bus object and owns the bus name. */
+    GetStatus() {
+        return this._isLoaded ? 'loaded' : 'loading';
+    }
+
+    /**
+     * Derives readiness from explicit lifecycle conditions (initialization done, object exported,
+     * bus name acquired, active lifecycle) rather than accepting an arbitrary boolean.
+     * `gen` is the lifecycle generation captured by the caller's closure; stale generations are
+     * ignored. Emits Loaded() only on a real transition from not-ready to ready.
+     */
+    _updateLoadedState(gen) {
+        if (gen !== this._extensionLifecycle) return;
+        const ready =
+            this._initComplete &&
+            this._exportReady &&
+            this._nameAcquired &&
+            !!this._exported &&
+            !!this._dbusConnection &&
+            this._alive;
+        if (ready === this._isLoaded) return;
+        this._isLoaded = ready;
+        if (ready && this._exported) {
+            try {
+                this._exported.emit_signal('Loaded', new GLib.Variant('()', []));
+            } catch (err) {
+                console.error(`clipboard-history: cannot emit Loaded signal: ${err.message}`);
+            }
         }
     }
 }

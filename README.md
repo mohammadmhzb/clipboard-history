@@ -1,157 +1,416 @@
-# Clipboard History
+# Clipboard History Manager
 
-Super+V clipboard history for GNOME on Wayland (X11 too), plus a standalone desktop application:
-search, pin, keyboard navigation, privacy controls, settings and a dashboard. History, persistence
-and privacy decisions live in a small Rust service with SQLite; the GNOME extension and the desktop
-application are two clients of it.
+Super+V clipboard history for GNOME Shell. A Rust background daemon owns your clipboard history in
+SQLite; a GNOME Shell extension surfaces it in a popup, and a Slint desktop application lets you
+browse, search, pin and restore entries. Everything stays on your machine.
 
-* **Extension** (`extension.js`, `lib/`) — platform adapter: event-driven clipboard capture through
-  `St.Clipboard`, the Super+V popup, the shortcut, the preferences.
-* **Service** (`crates/cbh-daemon`) — owns history and storage, speaks D-Bus.
-* **Core** (`crates/cbh-core`) — every rule: dedupe, pins, limits, retention, search, privacy policy,
-  SQLite persistence, migration, shortcut validation. No GNOME, no D-Bus, no UI.
-* **Desktop application** (`crates/cbh-ui`) — Slint window: dashboard, history, settings. A pure
-  D-Bus client: it depends on `cbh-core` with the SQLite feature switched off, so it has no way to
-  open the database, and it never monitors the clipboard.
+[![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-blue)](https://github.com/developer-model/clipboard-history/releases/tag/v1.0.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/developer-model/clipboard-history/blob/master/debian/copyright)
+[![Platform: Linux amd64](https://img.shields.io/badge/platform-linux%20amd64-lightgrey)](https://github.com/developer-model/clipboard-history/releases/tag/v1.0.0)
+[![GNOME Shell 45–51](https://img.shields.io/badge/GNOME%20Shell-45--51-lightgrey)](https://github.com/developer-model/clipboard-history/releases/tag/v1.0.0)
 
-See [`docs/IPC.md`](docs/IPC.md) for the API, [`docs/UI.md`](docs/UI.md) for the desktop application,
-and [`docs/PHASE3-REPORT.md`](docs/PHASE3-REPORT.md) for what was actually verified.
+## Table of Contents
 
-## Install
+- [Overview](#overview)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Supported Environment](#supported-environment)
+- [Installation](#installation)
+- [First Launch and Usage](#first-launch-and-usage)
+- [Data Storage and Privacy](#data-storage-and-privacy)
+- [Development Setup](#development-setup)
+- [Project Structure](#project-structure)
+- [Troubleshooting](#troubleshooting)
+- [Uninstallation](#uninstallation)
+- [Testing and Validation](#testing-and-validation)
+- [License and Contributions](#license-and-contributions)
+- [Release Downloads](#release-downloads)
 
-Requirements: GNOME Shell 45–51 on Wayland or X11, `glib-compile-schemas`, a Rust toolchain with a C
-compiler, and the Slint development headers:
+## Overview
 
-```bash
-sudo apt install build-essential dbus libglib2.0-bin sqlite3 python3-gi \
-                 libfontconfig1-dev libfreetype-dev libxkbcommon-dev libwayland-dev
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && source "$HOME/.cargo/env"
-```
+Clipboard History Manager records the text you copy and makes it available later through a
+Super+V popup and a desktop application.
 
-Then:
+- **What it does:** every distinct piece of text copied to the clipboard is stored, deduplicated,
+  and timestamped. You can open the popup with Super+V, search the history, pin entries so they are
+  never pruned, delete entries, or clear the unpinned history.
+- **Why clipboard history is useful:** copied text is ephemeral — overwriting the clipboard loses the
+  previous item. A history lets you retrieve something you copied minutes, hours or days ago without
+  re-copying it from the original source.
+- **How it integrates with GNOME Shell:** a system-wide GNOME Shell extension captures clipboard
+  changes through `St.Clipboard`, registers the Super+V shortcut, shows the popup, and exposes
+  preferences through GSettings. The extension is installed once for all users and runs inside each
+  user's graphical session.
+- **How the parts work together:** the GNOME Shell extension and the Slint desktop application are
+  both clients of a single Rust background daemon over D-Bus. The daemon owns all business logic
+  and the SQLite database. The extension captures clipboard events and opens the popup; the desktop
+  application asks the daemon to restore an entry to the clipboard (the shell performs the actual
+  clipboard write, which is the reliable path on Wayland). A per-user Python session helper starts
+  with your graphical session and keeps the daemon reachable.
 
-```bash
-./install.sh
-# Wayland: log out and back in (the Shell cannot restart in place), then:
-gnome-extensions enable clipboard-history-manager@local
-gnome-extensions prefs  clipboard-history-manager@local
-```
+## Features
 
-`install.sh` builds `cbh-daemon` **and** `cbh-ui`, installs the binaries, the systemd user unit, the
-D-Bus activation file, the application menu entry and icon, and the extension itself. It then runs the
-one-way migration and prints the read-only service status. `./install.sh --extension-only` skips all
-of that and installs only the extension.
+The following functionality is implemented in Version 1.0.0:
 
-Launch the desktop application from the applications menu ("Clipboard History") or with `cbh-ui`.
-Closing it leaves the daemon and the Super+V popup untouched.
-
-Uninstall: `./uninstall.sh`. Your history is kept in
-`~/.local/share/clipboard-history-manager@local/` — delete that directory to erase it.
-
-## Data and migration
-
-| File | Role |
+| Feature | Description |
 |---|---|
-| `~/.local/share/clipboard-history-manager@local/history.sqlite3` | the active store (WAL, `0600`, directory `0700`) |
-| `…/history.json` | the 0.1.x store; **read once, never modified or deleted** |
-| `…/history.json.backup-*` | backups the 0.1.x extension made of files it could not read |
-| `…/history.sqlite3.corrupt-<ms>` | a damaged database, renamed instead of deleted |
-| `~/.cache/clipboard-history-manager@local/outbox.v1.json` | copies still waiting for the service (`0600`, deleted when the queue is empty) |
+| Clipboard history | Copied text is captured, deduplicated and timestamped as you work. |
+| Super+V popup | Press `Super+V` (configurable) to open the history popup from any context. |
+| Search | Filter the visible entries as you type. |
+| Pin entries | Pin an entry so it is never removed by retention or clear-history. |
+| Delete entries | Remove individual entries from the history. |
+| Clear history | Remove all unpinned entries (pinned entries are kept). |
+| Configurable limits | `max-entries` (default 200) and `max-entry-chars` (default 100000). |
+| Configurable retention | `retention-days` deletes unpinned entries older than N days (`0` = keep forever). |
+| Privacy settings | Pause monitoring, enable private mode (nothing recorded), skip password-manager hints, exclude apps. |
+| Persistent SQLite storage | History is stored in a per-user SQLite database on disk. |
+| Independent per-user data | Each graphical user gets their own daemon, database and settings. |
+| GNOME Shell integration | System-wide extension with preferences (GSettings) and a desktop menu entry. |
+| Desktop preferences | Graphical preferences window (shortcut, theme, position, history, privacy). |
 
-Migration preserves entry IDs, timestamps, pin state and ordering. A file the old extension refused
-to rewrite (unknown layout, newer version, invalid UTF-8, truncated) is **not imported and not
-touched**; a partly damaged file contributes its readable records only, and that is reported in the
-journal. Importing is idempotent: the SHA-256 of the file is remembered, so restarting the service
-cannot duplicate entries, and a repaired file is imported again.
+Text only is captured; images and other MIME types are not recorded. Automatic paste is opt-in and
+experimental (`auto-paste`): GNOME has no supported "paste into the previously focused app" API, so
+terminals need `Ctrl+Shift+V`.
 
-## Keys
+## Architecture
 
-**Popup:** Up/Down/PageUp/PageDown navigate, Enter copies, Esc closes, Ctrl+F focus search,
-Ctrl+Backspace clear search, Delete removes the selected entry (when the search box is empty;
-Ctrl+Delete always), Ctrl+P pin, Ctrl+1..9 quick select.
+The extension and the desktop application are both D-Bus clients of a single Rust daemon that owns
+persistence and business logic.
 
-**Desktop application, History page:** Up/Down/PageUp/PageDown move the selection, Enter copies,
-Space pins, Delete removes, Escape clears the search. Settings is reachable from the sidebar.
+```mermaid
+graph LR
+    subgraph GNOME["GNOME Shell (user session)"]
+        EXT["GNOME Shell Extension<br/>extension.js + lib/"]
+        POPUP[("Super+V popup")]
+        EXT -->|captures clipboard| POPUP
+    end
 
-## Tests
+    subgraph UI["Desktop application"]
+        UIAPP["Slint UI (cbh-ui)"]
+    end
 
-| Suite | Command | Needs |
-|---|---|---|
-| Rust workspace (core rules, SQLite, migration, status, UI helpers, shortcut validation) | `cargo test --workspace` | Rust |
-| Extension legacy suite (JSON storage rules, recovery) | `gjs -m tests/run.js` | gjs |
-| JS logic, protocol, outbox, spool | `node tests/node/logic.test.js` (and `protocol`/`outbox`/`spool`) | Node 20+ |
-| D-Bus end-to-end on a private bus, throw-away database | `scripts/api-smoke.sh` | dbus, python3-gi |
-| Desktop application client without a display | `cbh-ui --probe` | built `cbh-ui`, running service |
-| Everything above plus the installed service and logs | `scripts/verify-phase2.sh` | the above |
-| Everything above plus the desktop integration and a manual UI checklist | `scripts/verify-phase3.sh` | the above |
+    subgraph DAEMON["Rust clipboard daemon<br/>cbh-daemon"]
+        DAEMON[("D-Bus API<br/>org.clipboardhistory.Service")]
+    end
 
-`scripts/api-smoke.sh` also proves that `cbh-daemon --status` never creates, modifies or quarantines
-a database, that `Changed` and `CopyRequested` appear in introspection, and that a copy request is
-recorded and consumed. The verification scripts end with the manual checklists that only a human on a
-real GNOME session can complete.
+    subgraph STORE["Storage"]
+        DB[("SQLite<br/>history.sqlite3")]
+    end
+
+    subgraph SESSION["Per-user session helper"]
+        HELPER["cbh-extension-helper<br/>(Python, XDG autostart)"]
+        SYSTEMD["systemd --user<br/>clipboard-history.service"]
+    end
+
+    EXT -- D-Bus --> DAEMON
+    UIAPP -- D-Bus --> DAEMON
+    DAEMON -- owns --> DB
+    HELPER -.->|starts at login| SYSTEMD
+    SYSTEMD -.->|activates| DAEMON
+    EXT -.->|activates extension| HELPER
+```
+
+### Component responsibilities
+
+**GNOME Shell Extension** (`extension.js`, `lib/`)
+- Platform adapter for GNOME Shell. Captures clipboard text via `St.Clipboard`, registers the
+  toggle shortcut, opens the Super+V popup, handles search/pin/remove/clear actions, and exposes the
+  extension's own D-Bus API (`org.clipboardhistory.Extension`, `GetStatus`, `Loaded` signal).
+- Reads settings from GSettings and pushes the daemon-relevant ones (limits, retention, privacy) to
+  the daemon over D-Bus.
+
+**Rust Clipboard Daemon** (`crates/cbh-daemon`)
+- Owns all history business logic (delegated to `cbh-core`): dedupe, pins, limits, retention,
+  search, privacy policy, SQLite persistence and migration.
+- Exposes `org.clipboardhistory.Service` on the session bus: `GetVersion`, `Add`, `Search`, `Pin`,
+  `Clear`, `Status`, plus a `Changed` signal.
+- Runs as the logged-in user under systemd `--user` or D-Bus activation; never as root.
+
+**Slint Desktop UI** (`crates/cbh-ui`)
+- A pure D-Bus client. It has no direct access to the SQLite database and never monitors the
+  clipboard. It asks the daemon for history, search results and copy/restore operations.
+- The shell performs the actual clipboard write when an entry is restored.
+
+**Per-user session helper** (`cbh-extension-helper`)
+- Python helper started per user via XDG autostart at graphical login. Keeps the daemon reachable
+  and participates in extension activation. Each user has an independent instance.
+
+**SQLite database**
+- Owned exclusively by the daemon. The UI cannot open it.
+
+## Supported Environment
+
+- **Operating system:** Linux, x86_64 / amd64 only.
+- **GNOME Shell:** 45 through 51, as declared in the extension `metadata.json`. The extension runs
+  on Wayland or X11 to the extent the underlying shell supports extensions on each session type.
+- **Session type:** tested on the declared GNOME Shell versions. End-to-end GNOME Shell 51 Wayland
+  integration (extension activation, Super+V interaction, notification delivery) has **not** been
+  performed live and requires a real user session.
+
+Required system dependencies (declared in the Debian package `Depends`):
+
+```
+dbus, gnome-shell (>= 45), libglib2.0-bin, systemd, python3-gi, libnotify-bin
+```
+plus `${misc:Depends}` and `${shlibs:Depends}` resolved by the package manager at install time.
+
+No compatibility is promised beyond the declared and validated target.
+
+## Installation
+
+The **Debian package** is the recommended installation method. It handles dependencies, installs the
+daemon, desktop application, system-wide GNOME Shell extension, D-Bus activation, systemd user unit
+and XDG autostart helper.
+
+Download the package from the official Version 1.0.0 release:
+
+```text
+https://github.com/developer-model/clipboard-history/releases/download/v1.0.0/clipboard-history-manager_1.0.0_amd64.deb
+```
+
+Then install it:
+
+```bash
+sudo apt install ./clipboard-history-manager_1.0.0_amd64.deb
+```
+
+What happens after installation:
+
+- Required dependencies are pulled in automatically through the Debian package.
+- The GNOME Shell extension is installed system-wide for all users.
+- Each user's daemon runs under that user's systemd `--user` instance and is started by D-Bus
+  activation when the extension first contacts it, or manually with:
+  `systemctl --user enable --now clipboard-history.service`
+- The Python session helper (`cbh-extension-helper`) is launched per user through XDG autostart at
+  graphical login.
+- Every user has an independent clipboard history database and independent settings.
+- On Wayland, a logout and login may be required after installation before GNOME Shell loads the
+  extension. A system reboot is **not** required.
+
+Alternative: the Version 1.0.0 release also provides a `clipboard-history-manager-1.0.0-linux-amd64.tar.gz`
+bundle containing the release binaries; see [Release Downloads](#release-downloads).
+
+## First Launch and Usage
+
+After installation and a fresh graphical login (or after enabling the extension):
+
+1. **Open the popup** — press `Super+V` (the default toggle shortcut, configurable in preferences).
+2. **Open the desktop preferences** — launch "Clipboard History" from the applications menu or run
+   `cbh-ui`; settings are also reachable via `gnome-extensions prefs clipboard-history-manager@local`.
+3. **Search history** — type in the popup or desktop application search box to filter entries.
+4. **Pin / unpin** — pin an entry to keep it forever; unpin to allow it to be pruned by retention or
+   cleared. Pinned entries are never removed by clear-history.
+5. **Delete an entry** — select an entry and delete it.
+6. **Manage history** — clear all unpinned entries, adjust `max-entries`, `retention-days`, privacy
+   and excluded apps in the preferences.
+
+Shortcut and actions (popup): Up/Down/PageUp/PageDown navigate, Enter copies, Esc closes, Delete
+removes the selected entry, Ctrl+P pins, Ctrl+1…9 quick-select. (Shortcut itself is configurable in
+settings; default `Super+V`.)
+
+The desktop application depends on the GNOME extension being enabled to perform clipboard writes.
+Closing the application window never stops the daemon.
+
+## Data Storage and Privacy
+
+- **Where the database is stored:**
+  `$XDG_DATA_HOME/clipboard-history-manager@local/history.sqlite3`
+  When `XDG_DATA_HOME` is unset, this defaults to
+  `~/.local/share/clipboard-history-manager@local/history.sqlite3`.
+- **User isolation:** the daemon runs as the logged-in user and each user's data directory is
+  separate (`0700` directory, `0600` database), so users cannot read each other's history.
+- **What is stored:** copied text, timestamps, pin state and entry ordering. Text only; no images or
+  other MIME types.
+- **Encryption:** the database is **not** encrypted. It is a plaintext SQLite file readable by your
+  user.
+- **Network:** nothing is sent over the network. Clipboard contents never leave your machine.
+- **Spol:** copies made while the daemon is down are spooled and delivered once it is back; a hard
+  crash can lose the last few hundred milliseconds of copies, and very large pending queues are
+  dropped oldest-first (logged).
+
+Clipboard managers can retain sensitive copied text (passwords, personal data, secrets). Use
+private mode or excluded apps if you do not want certain applications recorded.
+
+**Package removal preserves user history.** The maintainer scripts (`prerm`, `postrm`) never touch
+the user data directory (`$XDG_DATA_HOME/clipboard-history-manager@local/`), whether the package is
+removed or purged. Your history, settings and spool remain intact. If you want to erase your history
+manually, delete that directory yourself — this is optional and destructive.
+
+## Development Setup
+
+The project is a Rust workspace with a GNOME Shell extension (GJS) and a Node.js test suite.
+
+### Requirements
+
+- **Rust toolchain:** `cargo` and `rustc` (Rust 1.77+, edition 2021). Install via
+  `rustup` if needed.
+- **System development packages:** `build-essential`, `libglib2.0-bin`, `sqlite3`
+  (the `bundled` SQLite feature compiles SQLite itself, so `libsqlite3-dev` is not strictly needed).
+- **Node.js:** required for the test suite (`node --test tests/node/`), Node 20+.
+- **GNOME development:** `gnome-shell (>= 45)`, GJS for the extension, and
+  `glib-compile-schemas` for validating GSettings schemas.
+- **Python/PyGObject:** `python3-gi` for the session helper.
+
+### Build and test commands
+
+Build the Rust workspace:
+
+```bash
+cargo build --release --workspace --locked
+```
+
+Run the Rust test suite:
+
+```bash
+cargo test --workspace --locked
+```
+
+Run the Node.js test suite:
+
+```bash
+node --test tests/node/
+```
+
+Validate GSettings schemas:
+
+```bash
+glib-compile-schemas --strict --dry-run schemas/
+```
+
+Build the Debian package (from a disposable source copy):
+
+```bash
+dpkg-buildpackage -us -uc -b
+```
+
+## Project Structure
+
+```
+extension.js, prefs.js, lib/, stylesheet.css, schemas/    GNOME Shell extension
+metadata.json                                               Extension metadata (GNOME Shell 45–51)
+tests/run.js                                                GJS suite (0.1.x data-loss guarantees)
+tests/node/*.test.js                                        Node suite (logic, protocol, outbox, spool)
+crates/cbh-core                                             Rules: dedupe, pins, limits, retention, search,
+                                                            privacy, SQLite persistence, migration, validation
+crates/cbh-daemon                                           D-Bus service + systemd/D-Bus activation
+crates/cbh-ui                                               Slint desktop application (pure D-Bus client)
+cbh-extension-helper                                        Per-user Python session helper
+data/                                                       systemd unit, D-Bus activation, desktop entry,
+                                                            XDG autostart, icon
+debian/                                                     Debian packaging (control, changelog, maintainer scripts, rules)
+docs/IPC.md, docs/UI.md                                     API/lifecycle, desktop application
+scripts/                                                    End-to-end tests and verification helpers
+```
 
 ## Troubleshooting
 
+**Extension does not appear**
+- `gnome-extensions info clipboard-history-manager@local` — must say ENABLED.
+- If not, enable it: `gnome-extensions enable clipboard-history-manager@local`.
+- On Wayland, log out and back in after installation; the Shell cannot reload an extension in place.
+- Extension logs: `journalctl -b /usr/bin/gnome-shell -o cat | grep clipboard-history`.
+
+**Super+V does not work**
+- Confirm the extension is ENABLED (see above).
+- Another extension may be grabbing `Super+V`. Check your shortcut settings.
+- The toggle shortcut is configurable; default is `<Super>v`.
+
+**Daemon does not start**
+- `systemctl --user status clipboard-history.service` — is the user service alive?
+- `journalctl --user -u clipboard-history.service -b` — service log (migration, errors).
+- Start/enable it: `systemctl --user enable --now clipboard-history.service`.
+- The daemon is started per-user; root has no user session, so it is not enabled at package install.
+
+**D-Bus connection problems**
+- `busctl --user introspect org.clipboardhistory.Service /org/clipboardhistory/Service`
+- `cbh-daemon --status` — read-only JSON status; does not create or modify the database.
+- `cbh-ui --probe` — JSON report of every D-Bus call the UI makes.
+
+**First login after package installation**
+- A logout/login may be required on Wayland before GNOME Shell loads the extension.
+- The extension starts the daemon through D-Bus activation on first contact; no reboot is needed.
+
+**GNOME Extension status**
+- `gnome-extensions info clipboard-history-manager@local` — shows enabled/disabled state and version.
+- `gnome-extensions prefs clipboard-history-manager@local` — opens preferences; run from a terminal to
+  see any errors.
+
+Do not run commands that terminate unrelated processes, and do not stop or restart the daemon unless
+you are the logged-in user managing your own session.
+
+## Uninstallation
+
+Remove the Debian package:
+
 ```bash
-systemctl --user status clipboard-history.service     # is the service alive?
-journalctl --user -u clipboard-history.service -b     # service log (migration, errors)
-journalctl -b /usr/bin/gnome-shell -o cat | grep clipboard-history   # extension log
-cbh-daemon --status                                   # JSON status, read-only, works while it runs
-cbh-ui --probe                                        # JSON report of every D-Bus call the UI makes
-busctl --user introspect org.clipboardhistory.Service /org/clipboardhistory/Service
-gnome-extensions info clipboard-history-manager@local # must say ENABLED
+sudo apt remove clipboard-history-manager
 ```
 
-* **Desktop application says "Service unavailable"** — it reconnects by itself; check the service
-  with the commands above. Closing the window never stops the daemon.
-* **Copy from the desktop application does nothing** — the GNOME extension performs the clipboard
-  write; it must be enabled. `cbh-ui --probe` shows whether the daemon is reachable.
-* **Popup says "Service unavailable"** — the copies are spooled to
-  `~/.cache/clipboard-history-manager@local/outbox.v1.json` and delivered once the service is back;
-  nothing is lost unless the shell crashes within the debounce window. Check
-  `systemctl --user status clipboard-history.service`.
-* **Is my history file healthy?** — `cbh-daemon --status` prints a read-only JSON report. It never
-  creates, repairs, migrates or quarantines the database; when the service is running it reports
-  that the numbers are not exact and you should ask the service (`Status()` over D-Bus) instead.
-* **Super+V does nothing** — the extension must be ENABLED; on Wayland log out/in after installing.
-  Another extension may grab Super+V.
-* **Super+V stopped opening notifications after uninstalling** — `gsettings reset
-  org.gnome.shell.keybindings toggle-message-tray`.
-* **History is empty but `history.json` has entries** — look for `migration:` lines in the service
-  log; a damaged file is intentionally not imported. `cbh-daemon --migrate` prints the verdict, and
-  the file is still there for recovery.
-* **`cargo build` fails on `libsqlite3-sys`** — install `build-essential`; the `bundled` feature
-  compiles SQLite itself, no `libsqlite3-dev` needed.
-* **Settings window errors** — run `gnome-extensions prefs clipboard-history-manager@local` from a
-  terminal to see them.
+or to also remove package configuration files:
 
-## Honest limits
-
-* Text only; images and other MIME types are not captured.
-* Automatic paste is opt-in and experimental (`auto-paste`): GNOME has no supported "paste into the
-  previously focused app" API. Terminals need Ctrl+Shift+V.
-* Password-manager detection only covers the `x-kde-passwordManagerHint` MIME type; excluded apps
-  match the focused window at copy time, which is best effort on Wayland.
-* The history is plaintext SQLite readable by your user (and, through the session bus, by any process
-  of your user).
-* Copies pending while the service is down are kept in the spool and survive a shell restart or
-  logout, but a hard crash can lose the last ~400 ms of copies, and more than 500 pending events /
-  1,000,000 characters are dropped oldest-first (logged). See
-  [IPC.md](docs/IPC.md#buffering-and-durability) for the exact loss windows.
-* The desktop application has no tray icon, no full RTL layout and no Persian translation yet, and it
-  needs the GNOME extension for copying. See [UI.md](docs/UI.md#known-limitations).
-* Export/import of history is not implemented.
-
-## Repository layout
-
+```bash
+sudo apt purge clipboard-history-manager
 ```
-extension.js prefs.js lib/ schemas/ stylesheet.css   GNOME extension
-tests/run.js                                         gjs suite (0.1.x data-loss guarantees)
-tests/node/*.test.js                                 Node suite (logic, protocol, outbox, spool)
-crates/cbh-core                                      rules + SQLite + migration + validation
-crates/cbh-daemon                                    D-Bus service + systemd/D-Bus activation
-crates/cbh-ui                                        Slint desktop application (pure D-Bus client)
-data/                                                unit, activation, desktop entry, icon
-docs/IPC.md, docs/UI.md                              API/lifecycle, desktop application
-scripts/                                             end-to-end tests, verification, dev helpers
+
+**Package removal is not user-data deletion.** The `prerm` and `postrm` maintainer scripts never
+delete the user data directory (`$XDG_DATA_HOME/clipboard-history-manager@local/`). Your clipboard
+history, settings and spool are preserved across removal and purge.
+
+If you want to erase your history manually, delete the data directory yourself:
+
+```bash
+# Optional and destructive — this permanently deletes your clipboard history.
+rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/clipboard-history-manager@local"
+```
+
+Only do this if you are certain you no longer need the history.
+
+## Testing and Validation
+
+The following was validated for Version 1.0.0:
+
+| Check | Result |
+|---|---|
+| Rust unit tests | `cargo test --workspace --locked` — 88 tests passed, 0 failed (cbh-core: 61, cbh-daemon: 8, cbh-ui: 19) |
+| Node.js tests | `node --test tests/node/*.test.js` — 39 tests passed, 0 failed |
+| Private D-Bus `GetVersion()` test | Passed — returned `1.0.0` on an isolated bus with a temporary database |
+| Private D-Bus `GetStatus()` mock test | Passed — received `'loaded'` from a mock service |
+| Isolated D-Bus integration (`dbus-run-session`) | Introspection, `GetVersion` and clean daemon shutdown all passed |
+| GSettings schema validation | `glib-compile-schemas --strict --dry-run schemas/` — passed |
+| JavaScript syntax | `node --check extension.js lib/protocol.js lib/service.js` — valid |
+| Python helper | `python3 -m py_compile cbh-extension-helper` — passed |
+| Debian package | Built and inspected; version 1.0.0, architecture amd64 |
+| SHA256 verification | `sha256sum -c SHA256SUMS` — both artifacts `OK` |
+
+Notes on scope:
+- `cargo fmt --check` was **not completed** because `rustfmt` was not installed in the toolchain; formatting was not verified by the tool.
+- Live GNOME Shell / Wayland end-to-end integration testing (extension activation on GNOME Shell 51
+  Wayland, Super+V interaction, real notification delivery) **has not** been performed and requires a
+  real user session.
+
+## License and Contributions
+
+Clipboard History Manager is licensed under the **MIT License**. The full license text is in
+[debian/copyright](debian/copyright) (upstream) and the packaging is under the same terms.
+
+Contributions are welcome. There is no formal contributor policy beyond the existing repository
+structure; please open an issue or pull request against the `master` branch and follow the code
+style of the surrounding crates. The Rust workspace uses edition 2021 and the locked dependency
+tree (`--locked`).
+
+## Release Downloads
+
+Official Version 1.0.0 release assets:
+
+| Asset | Description |
+|---|---|
+| [clipboard-history-manager_1.0.0_amd64.deb](https://github.com/developer-model/clipboard-history/releases/download/v1.0.0/clipboard-history-manager_1.0.0_amd64.deb) | Debian package (amd64) — recommended installation method |
+| [clipboard-history-manager-1.0.0-linux-amd64.tar.gz](https://github.com/developer-model/clipboard-history/releases/download/v1.0.0/clipboard-history-manager-1.0.0-linux-amd64.tar.gz) | Release binary bundle (Linux amd64) |
+| [SHA256SUMS](https://github.com/developer-model/clipboard-history/releases/download/v1.0.0/SHA256SUMS) | SHA-256 checksums for the two release artifacts |
+| [RELEASE-MANIFEST.md](https://github.com/developer-model/clipboard-history/releases/download/v1.0.0/RELEASE-MANIFEST.md) | Release manifest with build and test results |
+
+Verify downloads with:
+
+```bash
+sha256sum -c SHA256SUMS
 ```

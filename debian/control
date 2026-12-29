@@ -2,13 +2,13 @@ Source: clipboard-history-manager
 Section: x11
 Priority: optional
 Maintainer: Debian Clipboard History Maintainer <pkg-clipboard-history@lists.alioth.debian.org>
-Build-Depends: debhelper-compat (= 13)
+Build-Depends: debhelper-compat (= 13), cargo, rustc
 Standards-Version: 4.7.0
 Homepage: https://github.com/developer-model/clipboard-history
 
 Package: clipboard-history-manager
 Architecture: amd64
-Depends: ${misc:Depends}, ${shlibs:Depends}, dbus, gnome-shell (>= 45), libglib2.0-bin, systemd
+Depends: ${misc:Depends}, ${shlibs:Depends}, dbus, gnome-shell (>= 45), libglib2.0-bin, systemd, python3-gi, libnotify-bin
 Description: Clipboard history manager for GNOME Shell
  Clipboard History is a native GNOME clipboard manager that records your
  clipboard history locally and makes it available through a Super+V popup

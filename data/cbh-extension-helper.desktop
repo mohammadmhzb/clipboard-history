@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Clipboard History Extension Helper
+GenericName=Clipboard History Daemon Helper
+Comment=Ensures the Clipboard History daemon runs at the installed version and enables the GNOME extension
+Exec=cbh-extension-helper
+Terminal=false
+Categories=System;
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;

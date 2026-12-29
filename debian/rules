@@ -18,6 +18,9 @@ override_dh_auto_install:
 	install -m755 target/release/cbh-daemon debian/clipboard-history-manager/usr/bin/
 	install -m755 target/release/cbh-ui debian/clipboard-history-manager/usr/bin/
 
+	# Python session helper (runs per user, never as root).
+	install -m755 cbh-extension-helper debian/clipboard-history-manager/usr/bin/
+
 	# GNOME Shell extension (system-wide, all users).
 	install -d debian/clipboard-history-manager/usr/share/gnome-shell/extensions/clipboard-history-manager@local
 	cp -a metadata.json extension.js prefs.js stylesheet.css lib schemas \
@@ -42,6 +45,11 @@ override_dh_auto_install:
 	sed 's|@BIN@|/usr/bin/cbh-daemon|g' data/clipboard-history.service \
 		> debian/clipboard-history-manager/usr/lib/systemd/user/clipboard-history.service
 
+	# XDG autostart entry: runs independently for every graphical user.
+	install -d debian/clipboard-history-manager/etc/xdg/autostart
+	install -m644 data/cbh-extension-helper.desktop \
+		debian/clipboard-history-manager/etc/xdg/autostart/cbh-extension-helper.desktop
+
 	# Desktop entry and icon.
 	install -d debian/clipboard-history-manager/usr/share/applications
 	sed 's|@BIN@|/usr/bin/cbh-ui|g' data/cbh-ui.desktop \
@@ -50,6 +58,11 @@ override_dh_auto_install:
 	install -d debian/clipboard-history-manager/usr/share/icons/hicolor/scalable/apps
 	install -m644 data/icons/cbh-ui.svg \
 		debian/clipboard-history-manager/usr/share/icons/hicolor/scalable/apps/cbh-ui.svg
+
+override_dh_installsystemduser:
+	# --no-enable: do not enable the per-user unit on install; each user enables it
+	# deliberately (or via the XDG autostart helper). Purge still cleans up state.
+	dh_installsystemduser --no-enable
 
 override_dh_strip:
 	# The Rust release profile already strips the binaries (strip = "debuginfo").

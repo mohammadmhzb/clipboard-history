@@ -200,6 +200,12 @@ impl Service {
         Ok(format!("cbh-daemon {}", self.version))
     }
 
+    /// Returns the running daemon's version (set from CARGO_PKG_VERSION at startup).
+    #[zbus(name = "GetVersion")]
+    async fn GetVersion(&self) -> fdo::Result<String> {
+        Ok(self.version.clone())
+    }
+
     /// Stores one clipboard event. `event_id` is the idempotency key: resending the same value is
     /// safe and never duplicates an entry.
     #[zbus(name = "Add")]

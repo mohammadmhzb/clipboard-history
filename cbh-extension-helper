@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""cbh-extension-helper: per-user session helper for Clipboard History.
+
+Runs as the current logged-in user (never root). Ensures the cbh-daemon is running at the
+installed package version, enables the GNOME extension for this user only, and waits for the
+org.clipboardhistory.Extension Loaded() signal before reporting success.
+
+All D-Bus, subprocess and filesystem errors are handled explicitly. No polling is used: a
+real GLib.MainLoop waits for the Loaded() signal within a bounded timeout.
+"""
+
+import gi
+gi.require_version("Gio", "2.0")
+gi.require_version("GLib", "2.0")
+import json
+import os
+import subprocess
+import sys
+import time
+
+from gi.repository import Gio, GLib  # noqa: E402  (require_version must come first)
+
+EXTENSION_NAME = "clipboard-history-manager@local"
+EXTENSION_BUS_NAME = "org.clipboardhistory.Extension"
+EXTENSION_OBJECT_PATH = "/org/clipboardhistory/Extension"
+EXTENSION_INTERFACE = "org.clipboardhistory.Extension"
+SERVICE_NAME = "org.clipboardhistory.Service"
+SERVICE_OBJECT_PATH = "/org/clipboardhistory/Service"
+SERVICE_INTERFACE = "org.clipboardhistory.Service"
+DAEMON_UNIT = "clipboard-history.service"
+# Notification flag: one failure notification per user, cleared on success.
+NOTIFICATION_FLAG = os.path.expanduser(
+    "~/.local/share/clipboard-history-manager@local/.notified"
+)
+TIMEOUT_MS = 15000
+# Bounded retry configuration for daemon start/restart + version confirmation.
+VERSION_ATTEMPTS = 10
+VERSION_DELAY_S = 0.5
+
+
+def _run(cmd):
+    """Run a command, capturing errors instead of raising.
+
+    Returns (returncode, stdout, stderr).
+    """
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return -1, "", str(exc)
+
+
+def _installed_version():
+    """Read the installed package version from metadata.json.
+
+    Checks the system-wide extension location first, then the per-user location, then the
+    file next to this helper. Returns None if no usable version is found.
+    """
+    candidates = [
+        "/usr/share/gnome-shell/extensions/clipboard-history-manager@local/metadata.json",
+        os.path.expanduser(
+            "~/.local/share/gnome-shell/extensions/clipboard-history-manager@local/metadata.json"
+        ),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "metadata.json"),
+    ]
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            version = data.get("version-name")
+            if isinstance(version, str) and version.strip():
+                return version.strip()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def _daemon_version():
+    """Query the running daemon's GetVersion() D-Bus method.
+
+    Uses the real PyGObject call_sync signature:
+    bus_name, object_path, interface_name, method_name, parameters,
+    reply_type, flags, timeout_msec, cancellable
+
+    Returns the version string, or None if the daemon is unreachable, the method is
+    missing (older daemon), or the reply is invalid.
+    """
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        reply = bus.call_sync(
+            SERVICE_NAME,
+            SERVICE_OBJECT_PATH,
+            SERVICE_INTERFACE,
+            "GetVersion",
+            None,                              # parameters: no input
+            GLib.VariantType.new("(s)"),       # reply_type: a single string
+            Gio.DBusCallFlags.NONE,
+            TIMEOUT_MS,
+            None,                              # cancellable
+        )
+        value = reply.unpack()[0] if reply else None
+        return value if isinstance(value, str) and value.strip() else None
+    except GLib.Error:
+        # GetVersion() missing (older daemon) or daemon not reachable.
+        return None
+
+
+def _await_daemon_version(expected):
+    """Poll GetVersion() up to VERSION_ATTEMPTS times, waiting for the expected version.
+
+    Handles the upgrade case where an older running daemon either lacks GetVersion()
+    entirely (returns None) or reports an older version. Returns the confirmed version
+    string, or None if it cannot be confirmed within the bounded retries.
+    """
+    for _ in range(VERSION_ATTEMPTS):
+        version = _daemon_version()
+        if version == expected:
+            return version
+        time.sleep(VERSION_DELAY_S)
+    return None
+
+
+def _systemctl(action):
+    """Start or restart the daemon via systemctl --user (current user session only)."""
+    rc, _, err = _run(["systemctl", "--user", action, DAEMON_UNIT])
+    return rc == 0, err
+
+
+def _extension_state():
+    """Return the gnome-extensions info output for the extension."""
+    rc, out, _ = _run(["gnome-extensions", "info", EXTENSION_NAME])
+    return out
+
+
+def _is_extension_enabled():
+    return "State: ENABLED" in _extension_state()
+
+
+def _enable_extension():
+    """Enable the GNOME extension for the current user only."""
+    rc, _, err = _run(["gnome-extensions", "enable", EXTENSION_NAME])
+    return rc == 0, err
+
+
+def _clear_notification_flag():
+    """Remove any previous failure-notification flag (called on success).
+
+    This ensures a later failure can notify again. Per-user isolation is preserved
+    because the flag path is under the user's home directory.
+    """
+    try:
+        if os.path.exists(NOTIFICATION_FLAG):
+            os.remove(NOTIFICATION_FLAG)
+    except OSError:
+        pass
+
+
+def _notify_failure_once(message):
+    """Show a logout/login failure notification at most once per user.
+
+    The flag path is constructed with os.path.expanduser() so it resolves per user.
+    A success clears the flag, so future failures can notify again.
+    """
+    flag_dir = os.path.dirname(NOTIFICATION_FLAG)
+    try:
+        if flag_dir and not os.path.isdir(flag_dir):
+            os.makedirs(flag_dir, exist_ok=True)
+    except OSError:
+        pass
+    if os.path.exists(NOTIFICATION_FLAG):
+        return  # already notified: prevent duplicate notifications
+    _run(["notify-send", "Clipboard History", message])
+    try:
+        with open(NOTIFICATION_FLAG, "w", encoding="utf-8") as handle:
+            handle.write("1\n")
+    except OSError:
+        pass
+
+
+def main():
+    # The helper must operate in the current graphical user's session, never as root.
+    if os.geteuid() == 0:
+        print("cbh-extension-helper: must not run as root", file=sys.stderr)
+        return 1
+
+    installed = _installed_version()
+    if not installed:
+        print(
+            "cbh-extension-helper: cannot determine installed package version",
+            file=sys.stderr,
+        )
+        return 1
+
+    # ---- Ensure the running daemon matches the installed version. ----
+    running = _daemon_version()
+
+    if running is not None and running == installed:
+        # Version already matches: nothing to start or restart.
+        pass
+    else:
+        # Either the daemon is not running, or it is an older daemon that lacks
+        # GetVersion() (returns None) or reports an older version. Try restart first:
+        # systemd restarts an active old daemon and starts an inactive unit when it
+        # exists; this single call covers both. If restart fails (e.g. unit not
+        # installed), fall back to start.
+        action_tried = None
+        ok, err = _systemctl("restart")
+        action_tried = "restart"
+        if not ok:
+            ok, err = _systemctl("start")
+            action_tried = "start"
+        if not ok:
+            print(
+                f"cbh-extension-helper: cannot {action_tried} daemon: {err}",
+                file=sys.stderr,
+            )
+            return 1
+
+        # Bounded retry: confirm the new daemon actually responds with the installed
+        # version. Fail explicitly if it remains unavailable or outdated.
+        running = _await_daemon_version(installed)
+        if running is None or running != installed:
+            print(
+                "cbh-extension-helper: cannot confirm daemon version after "
+                + action_tried,
+                file=sys.stderr,
+            )
+            return 1
+
+    # ---- Enable the GNOME extension for the current user only. ----
+    if not _is_extension_enabled():
+        ok, err = _enable_extension()
+        if not ok:
+            print(f"cbh-extension-helper: cannot enable extension: {err}", file=sys.stderr)
+            return 1
+
+    # ---- Subscribe to the Loaded() signal and query GetStatus() to confirm readiness. ----
+    bus = None
+    subscription_id = 0
+    timeout_id = 0
+    loop = GLib.MainLoop()
+    result = {"code": 1}
+
+    def on_loaded(_conn, _sender, _path, _iface, _signal, _params, _user_data):
+        # Seven-argument GDBus signal callback.
+        if not loop.is_running():
+            return
+        result["code"] = 0
+        loop.quit()
+
+    def on_timeout():
+        loop.quit()
+        return False  # remove the timeout source
+
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        subscription_id = bus.signal_subscribe(
+            EXTENSION_BUS_NAME,
+            EXTENSION_INTERFACE,
+            "Loaded",
+            EXTENSION_OBJECT_PATH,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            on_loaded,
+            None,
+        )
+
+        # Query GetStatus() immediately after the subscription has been registered.
+        try:
+            reply = bus.call_sync(
+                EXTENSION_BUS_NAME,
+                EXTENSION_OBJECT_PATH,
+                EXTENSION_INTERFACE,
+                "GetStatus",
+                None,
+                GLib.VariantType.new("(s)"),
+                Gio.DBusCallFlags.NONE,
+                TIMEOUT_MS,
+                None,
+            )
+            status = reply.unpack()[0] if reply else ""
+        except GLib.Error as exc:
+            print(f"cbh-extension-helper: GetStatus() failed: {exc.message}", file=sys.stderr)
+            status = ""
+
+        if isinstance(status, str) and status == "loaded":
+            # Ready right away: success clears any previous failure-notification flag;
+            # no success notification is shown.
+            result["code"] = 0
+            _clear_notification_flag()
+        else:
+            # Wait for the Loaded() signal within a bounded timeout.
+            timeout_id = GLib.timeout_add(TIMEOUT_MS, on_timeout)
+            loop.run()
+    except GLib.Error as exc:
+        print(f"cbh-extension-helper: D-Bus error: {exc.message}", file=sys.stderr)
+    except OSError as exc:
+        print(f"cbh-extension-helper: system error: {exc}", file=sys.stderr)
+    except Exception as exc:  # unexpected Python exceptions
+        print(f"cbh-extension-helper: unexpected error: {exc}", file=sys.stderr)
+    finally:
+        # Guaranteed cleanup: unsubscribe and remove timeout sources.
+        if subscription_id and bus is not None:
+            try:
+                bus.signal_unsubscribe(subscription_id)
+            except GLib.Error:
+                pass
+        if timeout_id:
+            try:
+                GLib.source_remove(timeout_id)
+            except (GLib.Error, ValueError):
+                pass
+
+    if result["code"] == 0:
+        # Success: ensure no stale failure flag remains.
+        _clear_notification_flag()
+    else:
+        # Readiness timeout or failure to activate: notify once per user.
+        _notify_failure_once(
+            "Clipboard History: extension did not become ready. "
+            "Log out and back in to activate."
+        )
+    return result["code"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

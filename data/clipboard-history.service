@@ -14,6 +14,12 @@ RestartSec=1
 # The service only needs the user's data directory; it never needs privileges.
 NoNewPrivileges=yes
 PrivateTmp=yes
+# Honest shutdown contract: systemd waits up to TimeoutStopSec for the daemon to checkpoint its WAL
+# and exit on SIGTERM. SendSIGKILL=no means systemd will not escalate to SIGKILL after the timeout;
+# if the daemon does not exit in time it is simply left running (no data corruption, WAL is durable).
+# This is a best-effort limit, not a guarantee of shutdown.
+TimeoutStopSec=5s
+SendSIGKILL=no
 
 [Install]
 WantedBy=graphical-session.target
